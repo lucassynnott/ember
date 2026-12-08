@@ -2,13 +2,13 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { findFermionBinary } = require("./phonon-transcription");
-const { CATALOG, MODELS_DIR, catalogTargetPath } = require("./model-manager");
+const { CATALOG, MODELS_DIR, catalogTargetPath, sttPythonIn } = require("./model-manager");
 
-function catalogEntryFor(type, modelPath) {
+function catalogEntryFor(type, modelPath, modelsDir = MODELS_DIR) {
   return CATALOG.find(
     (entry) =>
       entry.type === type &&
-      (entry.type === "phonon" || path.resolve(catalogTargetPath(entry)) === path.resolve(modelPath)),
+      (entry.type === "phonon" || path.resolve(catalogTargetPath(entry, modelsDir)) === path.resolve(modelPath)),
   );
 }
 
@@ -22,6 +22,8 @@ async function whisperFilesIn(directory) {
     return [];
   }
 }
+
+const COHERE_FILES = ["config.json", "model.safetensors", "tokenizer.json"];
 
 const PARAKEET_FILES = [
   "encoder-model.int8.onnx",
@@ -60,10 +62,13 @@ async function childDirectories(parent) {
     .map((entry) => path.join(parent, entry.name));
 }
 
-async function detectTranscriptionModels(extraWhisperCandidates = [], { isInstalling = () => false } = {}) {
+async function detectTranscriptionModels(
+  extraWhisperCandidates = [],
+  { isInstalling = () => false, modelsDir = MODELS_DIR, sttPython } = {},
+) {
   const parakeetRoots = [
     path.join(os.homedir(), "Library", "Application Support", "com.pais.handy", "models"),
-    MODELS_DIR,
+    modelsDir,
   ];
   const parakeetDirectories = (
     await Promise.all(parakeetRoots.map((root) => childDirectories(root)))
@@ -83,10 +88,28 @@ async function detectTranscriptionModels(extraWhisperCandidates = [], { isInstal
     });
   }
 
+  const runtime = sttPython === undefined ? await sttPythonIn() : sttPython;
+  if (runtime) {
+    for (const directory of await childDirectories(modelsDir)) {
+      const entry = catalogEntryFor("cohere", directory, modelsDir);
+      if (!entry || isInstalling(entry.id) || !(await hasFiles(directory, COHERE_FILES))) continue;
+      models.push({
+        id: `cohere:${directory}`,
+        type: "cohere",
+        catalogId: entry.id,
+        label: entry.label,
+        detail: "Local, 14 languages, live transcription",
+        path: directory,
+        runtime,
+        realtime: true,
+      });
+    }
+  }
+
   for (const directory of parakeetDirectories) {
     if (!(await hasFiles(directory, PARAKEET_FILES))) continue;
     const handy = directory.includes(`${path.sep}com.pais.handy${path.sep}`);
-    const entry = catalogEntryFor("parakeet", directory);
+    const entry = catalogEntryFor("parakeet", directory, modelsDir);
     const english = /v2/i.test(path.basename(directory));
     models.push({
       id: `parakeet:${directory}`,
@@ -99,14 +122,14 @@ async function detectTranscriptionModels(extraWhisperCandidates = [], { isInstal
     });
   }
 
-  const whisperCandidates = [...extraWhisperCandidates, ...(await whisperFilesIn(MODELS_DIR))];
+  const whisperCandidates = [...extraWhisperCandidates, ...(await whisperFilesIn(modelsDir))];
   for (const candidate of [...new Set(whisperCandidates.filter(Boolean).map((file) => path.resolve(file)))]) {
     try {
       await fs.access(candidate);
     } catch {
       continue;
     }
-    const entry = catalogEntryFor("whisper", candidate);
+    const entry = catalogEntryFor("whisper", candidate, modelsDir);
     models.push({
       id: `whisper:${candidate}`,
       type: "whisper",
