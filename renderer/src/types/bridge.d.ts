@@ -105,7 +105,7 @@ export interface Hotkey {
 
 export interface TranscriptionModel {
   id: string
-  type: "phonon" | "parakeet" | "whisper"
+  type: "phonon" | "parakeet" | "cohere" | "whisper"
   catalogId?: string
   label: string
   detail?: string

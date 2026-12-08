@@ -22,12 +22,12 @@ Records meetings privately and turns them into notes without the user doing anyt
 
 ## Positioning
 
-Transcription runs on the Mac (Phonon-2 or Parakeet) rather than a cloud bot joining the call; there are no accounts or telemetry. It names Zoom speakers from Zoom's own active-speaker signal and never guesses. Meeting notes and dictation share one locally loaded model.
+Transcription runs on the Mac (Phonon-2, Cohere Transcribe 2 or Parakeet) rather than a cloud bot joining the call; there are no accounts or telemetry. It names Zoom speakers from Zoom's own active-speaker signal and never guesses. Meeting notes and dictation share one locally loaded model.
 
 ## Operating Context
 
 - Lives in the macOS menu bar (`MN`, `REC` while recording). The main window sits beside a Zoom window during calls; recording can start automatically when a Zoom meeting begins.
-- Settings: transcription model downloads (Phonon-2, Parakeet v3/v2, Whisper) with progress, dictation shortcut recorder and mode, Zoom automation, Notion database, notes folder, OpenRouter key and model search, speaker name.
+- Settings: transcription model downloads (Phonon-2, Cohere Transcribe 2 and Nano, Parakeet v3/v2, Whisper) with progress, dictation shortcut recorder and mode, Zoom automation, Notion database, notes folder, OpenRouter key and model search, speaker name.
 - Dictation pill: non-activating, bottom of the screen; states listening (mic level), transcribing, pasted, copied, no speech, cancelled, error.
 - Permissions it depends on: Microphone, Screen & System Audio Recording, Accessibility.
 

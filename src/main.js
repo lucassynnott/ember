@@ -32,6 +32,7 @@ const { allocateMeetingPaths, writeMeetingNote } = require("./note");
 const { getSettings, loadEnvironment, modelCandidates } = require("./config");
 const { LiveParakeetTranscriber } = require("./live-transcription");
 const { LivePhononTranscriber, encodeWav } = require("./phonon-transcription");
+const { LiveCohereTranscriber } = require("./cohere-transcription");
 const { TranscriberService } = require("./transcriber-service");
 const { DictationController, boostQuietSpeech, splitForTranscription } = require("./dictation");
 const { DictationOverlay } = require("./dictation-overlay");
@@ -365,7 +366,9 @@ const transcribers = new TranscriberService({
   createTranscriber: (model) =>
     model.type === "phonon"
       ? new LivePhononTranscriber({ binaryPath: model.path })
-      : new LiveParakeetTranscriber({ app, modelPath: model.path }),
+      : model.type === "cohere"
+        ? new LiveCohereTranscriber({ pythonPath: model.runtime, modelPath: model.path })
+        : new LiveParakeetTranscriber({ app, modelPath: model.path }),
 });
 let notionSync = null;
 let library = null;
@@ -1428,7 +1431,7 @@ async function transcribeDictation(input) {
   }
   const transcriber = await transcribers.acquire(model);
   try {
-    // Phonon-2 splits long audio itself; the Parakeet worker takes at most 30 s at a time.
+    // Phonon-2 and Cohere Transcribe 2 split long audio themselves; the Parakeet worker takes at most 30 s at a time.
     const pieces = model.type === "parakeet" ? splitForTranscription(samples) : [samples];
     const parts = [];
     for (const piece of pieces) parts.push((await transcriber.transcribe(piece)).trim());

@@ -43,7 +43,7 @@ Everything runs on one shared on-device model, so there's no monthly subscriptio
 **Calls**
 
 <table>
-<tr><td width="30%">🎙️ <b>Live, on-device transcription</b></td><td>Phonon-2 or Parakeet transcribe while you talk, entirely on your Mac. Download models with one click.</td></tr>
+<tr><td width="30%">🎙️ <b>Live, on-device transcription</b></td><td>Phonon-2, Cohere Transcribe 2 or Parakeet transcribe while you talk, entirely on your Mac. Download models with one click.</td></tr>
 <tr><td width="30%">📹 <b>Records any call</b></td><td>Auto-record for Zoom, Google Meet, Microsoft Teams, Slack huddles, FaceTime, Webex, Discord, WhatsApp, Signal, Telegram and more, in the app or the browser. It starts a few seconds into the call and stops when it ends.</td></tr>
 <tr><td width="30%">👥 <b>Speaker names</b></td><td>Your side is labelled with your name. Other people are told apart by voice on your Mac (Speaker 1, Speaker 2…); name someone once and later calls recognise them. Zoom calls use Zoom's names and teach the app those voices. Each speaker gets their own colour.</td></tr>
 <tr><td width="30%">📝 <b>Notes as the call unfolds</b></td><td>A running summary, decisions and action items with owners. Type your own notes during the call, and each line is filled in from the transcript afterwards. Or dictate them: say “action item, Priya sends the deck by Friday” with your dictation shortcut and it goes into the call's notes instead of being typed.</td></tr>
@@ -298,22 +298,27 @@ Pick a model in **Settings → Transcription model**. Each card has **Download**
 | Model | Languages | When | Size |
 |---|---|---|---|
 | **Phonon-2** | English | Live | ~1.2 GB* |
+| Cohere Transcribe 2 | 14 (European, Arabic, Chinese, Japanese, Korean, Vietnamese) | Live | 2.6 GB† |
+| Cohere Transcribe 2 Nano | 14 | Live | 570 MB† |
 | Parakeet TDT 0.6B v3 | 25 European | Live | 670 MB |
 | Parakeet TDT 0.6B v2 | English | Live | 661 MB |
 | Whisper large-v3 turbo | 99 | After call | 574 MB |
 | Whisper base.en | English | After call | 148 MB |
 
-<sub>* Including its Python runtime. Whisper models also need `brew install whisper-cpp ffmpeg`.</sub>
+<sub>* Including its Python runtime. † Plus a shared MLX runtime of a few hundred MB, installed with the first Cohere model. Whisper models also need `brew install whisper-cpp ffmpeg`.</sub>
 
 **Phonon-2** from [Fermion Research](https://www.fermionresearch.com/research/phonon-2/) is a 164 MB compressed Parakeet TDT model that runs on the Apple Silicon GPU with MLX. It loads in about 12 s, then transcribes each speech segment in under 0.1 s.
+
+**Cohere Transcribe 2** and its 450M-parameter **Nano** are Cohere's open (Apache 2.0) speech models from [December 2026](https://cohere.com/blog/transcribe-2). Ember runs the 8-bit MLX builds from mlx-community on the Apple Silicon GPU through [mlx-audio](https://github.com/Blaizzy/mlx-audio). The language is picked automatically; set `EMBER_TRANSCRIBE_LANGUAGE=en` (or another of the 14 codes) in `.env` to fix it, which helps on very short dictations.
 
 <p align="center"><img src="docs/settings.png" alt="The Settings window on the Transcription page: Phonon-2 in use, Parakeet v3 downloading at 44%, and Download and Remove actions" width="620"></p>
 
 <details>
 <summary><b>Download and install details</b></summary>
 
-- Hugging Face models (`istupakov/parakeet-tdt-0.6b-v3-onnx`, `istupakov/parakeet-tdt-0.6b-v2-onnx`, `ggerganov/whisper.cpp`) are pinned to a commit and checked against SHA-256 hashes. They're moved into `~/Library/Application Support/MeetingNotes/models` only once complete.
+- Hugging Face models (`istupakov/parakeet-tdt-0.6b-v3-onnx`, `istupakov/parakeet-tdt-0.6b-v2-onnx`, `mlx-community/cohere-transcribe-2.0-8bit`, `mlx-community/cohere-transcribe-2.0-nano-8bit`, `ggerganov/whisper.cpp`) are pinned to a commit and checked against SHA-256 hashes. They're moved into `~/Library/Application Support/MeetingNotes/models` only once complete.
 - Phonon-2 installs itself. A pinned standalone `uv` (downloaded if you don't have it) provides Python 3.13 and the `fermion-research` runtime in `~/Library/Application Support/MeetingNotes/phonon-venv`. While recording, the app runs `fermion serve phonon-2` on a private Unix socket.
+- The Cohere models share one `mlx-audio` runtime in `~/Library/Application Support/MeetingNotes/stt-venv`, installed with the same `uv` after the first of them downloads and removed with the last. While recording, the app runs a small Python server (`src/cohere-stt-server.py`) on a private Unix socket and posts each speech segment to it.
 - Models installed another way are detected too:
   - a `fermion` CLI set with `FERMION_BIN`;
   - Parakeet folders from the Handy app;

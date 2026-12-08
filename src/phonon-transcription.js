@@ -166,4 +166,4 @@ class LivePhononTranscriber {
   }
 }
 
-module.exports = { LivePhononTranscriber, encodeWav, findFermionBinary, phononVenvDirectory };
+module.exports = { LivePhononTranscriber, encodeWav, findFermionBinary, phononVenvDirectory, socketRequest };
