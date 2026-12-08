@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -18,7 +19,10 @@ class LiveCohereTranscriber {
     this.modelPath = modelPath;
     this.language = language;
     this.probe = probe;
-    const stamp = `${process.pid}-${path.basename(modelPath)}`;
+    // macOS caps a Unix socket path at 104 bytes and its temp folder already takes ~50, so the
+    // name carries a short hash of the model path rather than the model's folder name.
+    const modelHash = crypto.createHash("sha1").update(modelPath).digest("hex").slice(0, 8);
+    const stamp = `${process.pid}-${modelHash}`;
     this.socketPath = path.join(os.tmpdir(), `meeting-notes-cohere-${stamp}.sock`);
     this.scriptPath = path.join(os.tmpdir(), `meeting-notes-cohere-${stamp}.py`);
     this.child = null;

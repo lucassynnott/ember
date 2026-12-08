@@ -166,6 +166,9 @@ test("re-installing an already downloaded model only repairs the runtime", async
 });
 
 test("detects an installed Cohere model only when its runtime is ready", async () => {
+  // Only Cohere models: Phonon and Parakeet installs on the Mac running the tests show up too.
+  const cohereModels = async (options) =>
+    (await detectTranscriptionModels([], options)).filter((model) => model.type === "cohere");
   const root = tempDir();
   const modelsDir = path.join(root, "models");
   const entry = CATALOG.find((candidate) => candidate.id === "cohere-transcribe-2.0-nano");
@@ -173,10 +176,10 @@ test("detects an installed Cohere model only when its runtime is ready", async (
   fs.mkdirSync(target, { recursive: true });
   for (const name of ["config.json", "model.safetensors", "tokenizer.json"]) fs.writeFileSync(path.join(target, name), "x");
 
-  assert.deepEqual(await detectTranscriptionModels([], { modelsDir, sttPython: null }), []);
+  assert.deepEqual(await cohereModels({ modelsDir, sttPython: null }), []);
 
   const python = path.join(root, "stt-venv", "bin", "python");
-  const [model] = await detectTranscriptionModels([], { modelsDir, sttPython: python });
+  const [model] = await cohereModels({ modelsDir, sttPython: python });
   assert.equal(model.type, "cohere");
   assert.equal(model.catalogId, "cohere-transcribe-2.0-nano");
   assert.equal(model.label, "Cohere Transcribe 2 Nano");
@@ -185,7 +188,7 @@ test("detects an installed Cohere model only when its runtime is ready", async (
   assert.equal(model.realtime, true);
   assert.match(model.detail, /14 languages/);
 
-  assert.deepEqual(await detectTranscriptionModels([], { modelsDir, sttPython: python, isInstalling: () => true }), []);
+  assert.deepEqual(await cohereModels({ modelsDir, sttPython: python, isInstalling: () => true }), []);
 });
 
 test("transcribes live segments through the Cohere server over a Unix socket", async (t) => {
@@ -204,6 +207,23 @@ test("transcribes live segments through the Cohere server over a Unix socket", a
     await transcriber.stop();
   }
   assert.equal(fs.existsSync(transcriber.socketPath), false);
+});
+
+test("starts for the full Transcribe 2 model despite macOS's 104-byte socket path limit", async (t) => {
+  if (spawnSync("python3", ["--version"]).status !== 0) {
+    t.skip("python3 is not installed");
+    return;
+  }
+  const modelPath = path.join(tempDir(), "cohere-transcribe-2.0-8bit");
+  fs.mkdirSync(modelPath);
+  const transcriber = new LiveCohereTranscriber({ pythonPath: "python3", modelPath, probe: true });
+  assert.ok(Buffer.byteLength(transcriber.socketPath) < 104, transcriber.socketPath);
+  try {
+    await transcriber.start();
+    assert.equal(await transcriber.transcribe(new Float32Array(160)), "probe heard 160 samples");
+  } finally {
+    await transcriber.stop();
+  }
 });
 
 test("the server script compiles", (t) => {
