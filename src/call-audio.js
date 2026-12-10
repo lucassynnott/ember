@@ -1,0 +1,286 @@
+const { EventEmitter } = require("node:events");
+const path = require("node:path");
+const { spawn, execFile } = require("node:child_process");
+
+const READY_TIMEOUT_MS = 15000;
+const KILL_AFTER_MS = 2000;
+
+function audiotapPath() {
+  const { app } = require("electron");
+  return app.isPackaged
+    ? path.join(process.resourcesPath, "bin", "meeting-notes-audiotap")
+    : path.join(app.getAppPath(), "native", "audiotap", "meeting-notes-audiotap");
+}
+
+function listOutputDevices({ binaryPath } = {}) {
+  return new Promise((resolve) => {
+    try {
+      const bin = binaryPath || audiotapPath();
+      execFile(bin, ["list"], { timeout: 10000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+        if (err) return resolve([]);
+        try {
+          const parsed = JSON.parse(String(stdout));
+          if (!Array.isArray(parsed)) return resolve([]);
+          resolve(
+            parsed
+              .filter((d) => d && typeof d.uid === "string" && typeof d.name === "string")
+              .map((d) => ({ uid: d.uid, name: d.name })),
+          );
+        } catch {
+          resolve([]);
+        }
+      });
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+function tapError(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
+}
+
+// Runs the audiotap helper for one output device and emits its mono float32 PCM.
+class CallAudioTap extends EventEmitter {
+  constructor({ binaryPath, readyTimeoutMs = READY_TIMEOUT_MS, killAfterMs = KILL_AFTER_MS } = {}) {
+    super();
+    this.binaryPath = binaryPath;
+    this.readyTimeoutMs = readyTimeoutMs;
+    this.killAfterMs = killAfterMs;
+    this.child = null;
+    this.ended = false;
+    this.exited = null;
+  }
+
+  start(name) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let ready = false;
+      let helperError = null;
+      let stderrBuf = "";
+      let pcmRemainder = Buffer.alloc(0);
+      let readyTimer = null;
+
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(readyTimer);
+        fn(value);
+      };
+
+      let child;
+      try {
+        child = spawn(this.binaryPath || audiotapPath(), ["tap", "--device-name", name], {
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } catch (err) {
+        return reject(tapError("failed", err.message));
+      }
+      this.child = child;
+      child.stdin.on("error", () => {});
+
+      readyTimer = setTimeout(() => {
+        this.stop();
+        settle(reject, tapError("permission", "The audio tap didn't start in time. Check the audio recording permission."));
+      }, this.readyTimeoutMs);
+
+      const endTap = (code) => {
+        if (this.ended) return;
+        this.ended = true;
+        this.exited = code;
+        if (!settled) {
+          settle(reject, tapError(helperError?.code || "failed", helperError?.message || `Audio helper exited (${code})`));
+        }
+        this.emit("exit", code);
+      };
+
+      const handleLine = (line) => {
+        const text = line.trim();
+        if (!text) return;
+        let msg;
+        try {
+          msg = JSON.parse(text);
+        } catch {
+          return;
+        }
+        if (msg && msg.ready === true && !ready) {
+          ready = true;
+          settle(resolve, { sampleRate: Number(msg.sampleRate) });
+        } else if (msg && typeof msg.error === "string") {
+          const code = ["not-found", "permission", "failed"].includes(msg.error) ? msg.error : "failed";
+          helperError = { code, message: msg.message || msg.error };
+          if (ready) {
+            // Started after ready, then died: the tap is over.
+            this.ended = true;
+            this.emit("exit", 2);
+          }
+        }
+      };
+
+      child.stderr.on("data", (chunk) => {
+        stderrBuf += chunk.toString("utf8");
+        let idx;
+        while ((idx = stderrBuf.indexOf("\n")) >= 0) {
+          const line = stderrBuf.slice(0, idx);
+          stderrBuf = stderrBuf.slice(idx + 1);
+          handleLine(line);
+        }
+      });
+
+      child.stdout.on("data", (chunk) => {
+        if (this.ended) return;
+        const buf = pcmRemainder.length ? Buffer.concat([pcmRemainder, chunk]) : chunk;
+        const usable = buf.length - (buf.length % 4);
+        pcmRemainder = Buffer.from(buf.subarray(usable));
+        if (!usable) return;
+        const copy = new Uint8Array(usable);
+        copy.set(buf.subarray(0, usable));
+        this.emit("data", new Float32Array(copy.buffer));
+      });
+
+      child.on("error", (err) => {
+        helperError = helperError || { code: "failed", message: err.message };
+        endTap(null);
+      });
+      child.on("close", (code) => endTap(code));
+    });
+  }
+
+  stop() {
+    const child = this.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      let killTimer = null;
+      const done = () => {
+        clearTimeout(killTimer);
+        resolve();
+      };
+      child.once("close", done);
+      child.once("error", done);
+      try {
+        child.stdin.end();
+      } catch {}
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, this.killAfterMs);
+    });
+  }
+}
+
+// Keeps one tap alive for a call: notices silence or exit, retries, and throttles notifications.
+class CallAudioSupervisor extends EventEmitter {
+  constructor({
+    name,
+    binaryPath,
+    createTap = () => new CallAudioTap({ binaryPath }),
+    retryMs = 3000,
+    silenceMs = 3000,
+    notifyEveryMs = 60000,
+    now = Date.now,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+  }) {
+    super();
+    Object.assign(this, { name, createTap, retryMs, silenceMs, notifyEveryMs, now, setTimer, clearTimer });
+    this.tap = null;
+    this.stopped = false;
+    this.lastData = 0;
+    this.lastNotify = null;
+    this.watchdog = null;
+    this.retryTimer = null;
+  }
+
+  async start() {
+    const tap = this.createTap();
+    const format = await tap.start(this.name);
+    if (this.stopped) {
+      tap.stop();
+      return format;
+    }
+    this.attach(tap);
+    return format;
+  }
+
+  attach(tap) {
+    this.tap = tap;
+    this.lastData = this.now();
+    tap.on("data", (samples) => {
+      if (this.tap !== tap) return;
+      this.lastData = this.now();
+      this.emit("data", samples);
+    });
+    tap.on("exit", () => {
+      if (this.tap === tap) this.drop();
+    });
+    this.armWatchdog(tap, this.silenceMs);
+  }
+
+  armWatchdog(tap, delay) {
+    this.clearTimer(this.watchdog);
+    this.watchdog = this.setTimer(() => {
+      if (this.stopped || this.tap !== tap) return;
+      const quiet = this.now() - this.lastData;
+      if (quiet >= this.silenceMs) this.drop();
+      else this.armWatchdog(tap, this.silenceMs - quiet);
+    }, delay);
+  }
+
+  notify(event) {
+    const t = this.now();
+    if (this.lastNotify !== null && t - this.lastNotify < this.notifyEveryMs) return;
+    this.lastNotify = t;
+    this.emit(event);
+  }
+
+  drop() {
+    if (this.stopped || !this.tap) return;
+    const old = this.tap;
+    this.tap = null;
+    this.clearTimer(this.watchdog);
+    old.removeAllListeners("data");
+    Promise.resolve(old.stop()).catch(() => {});
+    this.notify("lost");
+    this.scheduleRetry();
+  }
+
+  scheduleRetry() {
+    this.clearTimer(this.retryTimer);
+    this.retryTimer = this.setTimer(() => this.retry(), this.retryMs);
+  }
+
+  async retry() {
+    if (this.stopped) return;
+    const tap = this.createTap();
+    try {
+      const format = await tap.start(this.name);
+      if (this.stopped) {
+        tap.stop();
+        return;
+      }
+      this.attach(tap);
+      this.emit("format", format);
+      this.notify("back");
+    } catch {
+      Promise.resolve(tap.stop()).catch(() => {});
+      if (!this.stopped) this.scheduleRetry();
+    }
+  }
+
+  stop() {
+    this.stopped = true;
+    this.clearTimer(this.watchdog);
+    this.clearTimer(this.retryTimer);
+    const tap = this.tap;
+    this.tap = null;
+    if (tap) Promise.resolve(tap.stop()).catch(() => {});
+  }
+}
+
+module.exports = { audiotapPath, listOutputDevices, CallAudioTap, CallAudioSupervisor };
