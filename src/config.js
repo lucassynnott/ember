@@ -43,6 +43,7 @@ function getSettings(overrides = {}) {
     speakerName: overrides.speakerName || process.env.SPEAKER_NAME || "Me",
     autoRecordZoomMeetings: overrides.autoRecordZoomMeetings ?? false,
     microphoneLabel: overrides.microphoneLabel || process.env.MICROPHONE_LABEL || CAPTURE_PREFERENCES.microphoneLabel,
+    callAudioDevice: typeof overrides.callAudioDevice === "string" ? overrides.callAudioDevice : "",
     mappedSystemOutputLabel:
       process.env.SYSTEM_AUDIO_LABEL || CAPTURE_PREFERENCES.mappedSystemOutputLabel,
     whisperBinary: expandHome(process.env.WHISPER_CPP_BIN || "whisper-cli"),

@@ -150,6 +150,7 @@ class SettingsStore {
       speakerSeparation: this.data.speakerSeparation ?? true,
       learnZoomVoices: this.data.learnZoomVoices ?? true,
       microphoneLabel: this.data.microphoneLabel || this.defaults.microphoneLabel || "",
+      callAudioDevice: typeof this.data.callAudioDevice === "string" ? this.data.callAudioDevice : "",
       dictationCleanup: ["off", "light", "ai"].includes(this.data.dictationCleanup) ? this.data.dictationCleanup : "light",
       notionDataSourceId: this.data.notionDataSourceId || this.defaults.notionDataSourceId || "",
       openRouterKey: this.decryptKey(),
@@ -241,6 +242,7 @@ class SettingsStore {
       knowledgeCues: runtime.knowledgeCues,
       coachCompetitors: runtime.coachCompetitors,
       practiceVoice: runtime.practiceVoice,
+      callAudioDevice: runtime.callAudioDevice,
       learnZoomVoices: runtime.learnZoomVoices,
       notionDataSourceId: runtime.notionDataSourceId,
       openRouterModel: runtime.openRouterModel,
@@ -309,6 +311,7 @@ class SettingsStore {
     if (typeof update.microphoneLabel === "string" && update.microphoneLabel.trim()) {
       this.data.microphoneLabel = update.microphoneLabel.trim().slice(0, 200);
     }
+    if (typeof update.callAudioDevice === "string") this.data.callAudioDevice = update.callAudioDevice.trim().slice(0, 200);
     if (typeof update.calendarEnabled === "boolean") this.data.calendarEnabled = update.calendarEnabled;
     if (typeof update.prepEnabled === "boolean") this.data.prepEnabled = update.prepEnabled;
     if (typeof update.weeklyDigest === "boolean") this.data.weeklyDigest = update.weeklyDigest;

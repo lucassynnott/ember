@@ -35,3 +35,20 @@ test("coaching is on by default and the switch in Settings reaches the running a
   assert.equal(store.publicState().coaching, false);
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test("the call audio device defaults to Whole Mac, round-trips, and resets with an empty string", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "settings-"));
+  const safeStorage = { isEncryptionAvailable: () => false };
+  const store = await new SettingsStore({ filePath: path.join(dir, "settings.json"), safeStorage, defaults: {} }).load();
+  assert.equal(getSettings(store.runtime()).callAudioDevice, "");
+  assert.equal(store.publicState().callAudioDevice, "");
+  await store.save({ callAudioDevice: "  Chat  " });
+  assert.equal(getSettings(store.runtime()).callAudioDevice, "Chat");
+  assert.equal(store.publicState().callAudioDevice, "Chat");
+  await store.save({ callAudioDevice: "x".repeat(300) });
+  assert.equal(store.publicState().callAudioDevice.length, 200);
+  await store.save({ callAudioDevice: "" });
+  assert.equal(getSettings(store.runtime()).callAudioDevice, "");
+  assert.equal(store.publicState().callAudioDevice, "");
+  await fs.rm(dir, { recursive: true, force: true });
+});

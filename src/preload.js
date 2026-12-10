@@ -338,6 +338,24 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
     ipcRenderer.on("drive:search-open", listener);
     return () => ipcRenderer.removeListener("drive:search-open", listener);
   },
+  callAudioDevices: () => ipcRenderer.invoke("call-audio:devices"),
+  callAudioTestStart: (name) => ipcRenderer.invoke("call-audio:test-start", name),
+  callAudioTestStop: () => ipcRenderer.invoke("call-audio:test-stop"),
+  onCallAudioLevel: (handler) => {
+    const listener = (_event, level) => handler(level);
+    ipcRenderer.on("call-audio:level", listener);
+    return () => ipcRenderer.removeListener("call-audio:level", listener);
+  },
+  onCallAudioPcm: (handler) => {
+    const listener = (_event, pcm) => handler(pcm);
+    ipcRenderer.on("call-audio:pcm", listener);
+    return () => ipcRenderer.removeListener("call-audio:pcm", listener);
+  },
+  onCallAudioFormat: (handler) => {
+    const listener = (_event, format) => handler(format);
+    ipcRenderer.on("call-audio:format", listener);
+    return () => ipcRenderer.removeListener("call-audio:format", listener);
+  },
   getSettings: () => ipcRenderer.invoke("settings:get"),
   onboardingPermissions: () => ipcRenderer.invoke("onboarding:permissions"),
   requestPermission: (kind) => ipcRenderer.invoke("onboarding:request-permission", kind),

@@ -258,6 +258,7 @@ export interface SettingsState {
   launchAtLogin?: boolean
   loginItemStatus?: "not-registered" | "enabled" | "requires-approval" | "not-found"
   microphoneLabel?: string
+  callAudioDevice?: string
   mappedSystemOutputLabel?: string
   transcriptionModels: TranscriptionModel[]
 }
@@ -271,7 +272,7 @@ export interface OpenRouterModel {
 export interface RecorderCommand {
   id: string
   action: "start" | "stop" | "request-screen-permission"
-  payload: { microphoneLabel?: string; mappedSystemOutputLabel?: string }
+  payload: { microphoneLabel?: string; mappedSystemOutputLabel?: string; callAudio?: { device: string; sampleRate: number } | null }
 }
 
 export interface MeetingFolder {
@@ -855,6 +856,12 @@ export interface MeetingRecorderBridge {
   sendAction(meetingId: string, index: number, destination: ActionDestination): Promise<SentAction>
   onIntegrationProgress(handler: (progress: { toolkit: string; state: string; message?: string }) => void): void
   onIntegrationsChanged(handler: () => void): void
+  callAudioDevices(): Promise<{ uid: string; name: string }[]>
+  callAudioTestStart(name: string): Promise<{ sampleRate: number } | { error: string; message: string }>
+  callAudioTestStop(): Promise<void>
+  onCallAudioLevel(handler: (level: number) => void): () => void
+  onCallAudioPcm(handler: (pcm: ArrayBuffer) => void): () => void
+  onCallAudioFormat(handler: (format: { sampleRate: number }) => void): () => void
   aiModels(): Promise<AiModelState>
   installAiModel(id: string): Promise<AiModelState>
   cancelAiModel(id: string): Promise<AiModelState>
