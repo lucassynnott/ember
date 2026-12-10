@@ -28,3 +28,4 @@ native/record/meeting-notes-record
 native/drive/build/
 native/drive/EmberDrive.xcodeproj/
 native/drive/DriveCore/.build/
+native/audiotap/meeting-notes-audiotap

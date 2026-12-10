@@ -15,10 +15,10 @@
     "setup:local": "zsh scripts/setup-local.sh",
     "build:worker": "cargo build --release --manifest-path native/parakeet-worker/Cargo.toml",
     "build:zoom-observer": "swiftc -O -target arm64-apple-macos14.4 -framework AppKit -framework ApplicationServices native/zoom-observer/main.swift -o native/zoom-observer/meeting-notes-zoom-observer",
-    "dist": "npm run build:renderer && npm run build:worker && npm run build:zoom-observer && npm run build:hotkey && npm run build:calendar && npm run build:extract && npm run build:screens && npm run build:grab && npm run build:record && npm run build:drive && electron-builder --mac --publish never",
+    "dist": "npm run build:renderer && npm run build:worker && npm run build:zoom-observer && npm run build:hotkey && npm run build:calendar && npm run build:extract && npm run build:screens && npm run build:grab && npm run build:record && npm run build:drive && npm run build:audiotap && electron-builder --mac --publish never",
     "test": "node --test \"test/**/*.test.js\" && cd renderer && bun test src/",
     "release": "zsh scripts/release.sh",
-    "dist:dir": "npm run build:renderer && npm run build:worker && npm run build:zoom-observer && npm run build:hotkey && npm run build:calendar && npm run build:extract && npm run build:screens && npm run build:grab && npm run build:record && npm run build:drive && electron-builder --mac dir",
+    "dist:dir": "npm run build:renderer && npm run build:worker && npm run build:zoom-observer && npm run build:hotkey && npm run build:calendar && npm run build:extract && npm run build:screens && npm run build:grab && npm run build:record && npm run build:drive && npm run build:audiotap && electron-builder --mac dir",
     "build:hotkey": "swiftc -O -target arm64-apple-macos14.4 -framework AppKit -framework ApplicationServices -framework Carbon native/hotkey/main.swift -o native/hotkey/meeting-notes-hotkey",
     "build:renderer": "cd renderer && bun install --frozen-lockfile && bun run build",
     "build:calendar": "swiftc -O -target arm64-apple-macos14.4 -framework EventKit native/calendar/main.swift -o native/calendar/meeting-notes-calendar",
@@ -26,7 +26,8 @@
     "build:grab": "swiftc -O -target arm64-apple-macos14.4 -framework Vision -framework AppKit native/grab/main.swift -o native/grab/meeting-notes-grab",
     "build:record": "swiftc -O -target arm64-apple-macos14.4 -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia -framework CoreImage -framework AppKit native/record/main.swift native/record/export.swift -o native/record/meeting-notes-record",
     "build:screens": "swiftc -O -target arm64-apple-macos14.4 -framework ScreenCaptureKit -framework Vision -framework AppKit native/screens/main.swift -o native/screens/meeting-notes-screens",
-    "build:drive": "zsh native/drive/build.sh"
+    "build:drive": "zsh native/drive/build.sh",
+    "build:audiotap": "swiftc -O -target arm64-apple-macos14.4 -framework CoreAudio -framework AudioToolbox -framework Foundation native/audiotap/main.swift -o native/audiotap/meeting-notes-audiotap"
   },
   "dependencies": {
     "dotenv": "^17.2.0",
@@ -78,6 +79,10 @@
       {
         "from": "native/record/meeting-notes-record",
         "to": "bin/meeting-notes-record"
+      },
+      {
+        "from": "native/audiotap/meeting-notes-audiotap",
+        "to": "bin/meeting-notes-audiotap"
       },
       {
         "from": "native/drive/build/EmberDrive.zip",
