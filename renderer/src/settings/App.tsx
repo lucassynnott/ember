@@ -1171,12 +1171,115 @@ function MicrophoneField({ settings, save }: { settings: SettingsState; save: Sa
   )
 }
 
+function normalizeOutputName(name: string) {
+  return name.trim().replace(/\s+\([^)]*\)$/, "").toLocaleLowerCase()
+}
+
+function CallAudioMeter({ name }: { name: string }) {
+  const [level, setLevel] = useState(0)
+  const [problem, setProblem] = useState<"" | "not-found" | "silent" | "failed">("")
+
+  useEffect(() => {
+    let cancelled = false
+    let heard = false
+    setLevel(0)
+    setProblem("")
+    const off = window.meetingRecorder.onCallAudioLevel((value) => {
+      if (value >= 0.001) {
+        heard = true
+        setProblem((current) => (current === "silent" ? "" : current))
+      }
+      setLevel(Math.min(1, Math.max(0, value * 4)))
+    })
+    const timer = window.setTimeout(() => {
+      if (!heard) setProblem((current) => current || "silent")
+    }, 5000)
+    void window.meetingRecorder
+      .callAudioTestStart(name)
+      .then((result) => {
+        if (cancelled || !("error" in result)) return
+        setProblem(result.error === "not-found" ? "not-found" : "failed")
+      })
+      .catch(() => {
+        if (!cancelled) setProblem("failed")
+      })
+    return () => {
+      cancelled = true
+      off()
+      window.clearTimeout(timer)
+      void window.meetingRecorder.callAudioTestStop()
+    }
+  }, [name])
+
+  if (problem === "not-found") return <FieldError>{name} isn't connected.</FieldError>
+  return (
+    <div className="flex flex-col gap-2">
+      <Progress value={Math.round(level * 100)} className="h-1.5 [&>[data-slot=progress-indicator]]:bg-live" aria-label="Call audio level" />
+      {problem === "silent" ? (
+        <span className="text-[12px] text-muted-foreground">
+          Nothing heard from {name} yet. Play something to it, or check Ember is allowed in System Settings → Privacy & Security → Screen & System Audio Recording.
+        </span>
+      ) : problem === "failed" ? (
+        <FieldError>Couldn't listen to {name}.</FieldError>
+      ) : null}
+    </div>
+  )
+}
+
+function CallAudioField({ settings, save }: { settings: SettingsState; save: Save }) {
+  const [devices, setDevices] = useState<{ uid: string; name: string }[] | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    void window.meetingRecorder
+      .callAudioDevices()
+      .then((list) => {
+        if (!cancelled) setDevices(list)
+      })
+      .catch(() => {
+        if (!cancelled) setDevices([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  const saved = (settings.callAudioDevice || "").trim()
+  const listed = devices?.find((device) => normalizeOutputName(device.name) === normalizeOutputName(saved)) || null
+  const value = saved ? listed?.name || saved : "whole-mac"
+  const connected = !saved || !!listed
+
+  return (
+    <Field>
+      <FieldLabel htmlFor="call-audio">Call audio</FieldLabel>
+      <Select value={value} onValueChange={(next) => void save({ callAudioDevice: next === "whole-mac" ? "" : next })}>
+        <SelectTrigger id="call-audio" className="w-full max-w-[420px]">
+          <SelectValue placeholder="Loading outputs…" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="whole-mac">Whole Mac</SelectItem>
+          {(devices || []).map((device) => (
+            <SelectItem key={device.uid} value={device.name}>
+              {device.name}
+            </SelectItem>
+          ))}
+          {devices && !connected ? <SelectItem value={saved}>{saved} (not connected)</SelectItem> : null}
+        </SelectContent>
+      </Select>
+      <FieldDescription>
+        What Ember records for everyone else on a call. Choose the output your call app plays to (for example a GoXLR's Chat) to leave out music and other sounds.
+      </FieldDescription>
+      {saved && devices ? <CallAudioMeter name={value} /> : null}
+    </Field>
+  )
+}
+
 function GeneralSection({ settings, save }: { settings: SettingsState; save: Save }) {
   return (
     <>
       <SectionHeader title="General" description="Your microphone, and how Ember starts up." />
       <FieldGroup>
         <MicrophoneField settings={settings} save={save} />
+        <FieldSeparator />
+        <CallAudioField settings={settings} save={save} />
         <FieldSeparator />
         <Field orientation="horizontal">
           <FieldContent>
