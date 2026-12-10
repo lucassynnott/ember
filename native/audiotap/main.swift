@@ -132,7 +132,7 @@ func stopAndExit(_ code: Int32 = 0) -> Never {
 
 func isPermissionError(_ status: OSStatus) -> Bool {
     // 'nope' is what the HAL returns when TCC refuses audio capture.
-    status == kAudioHardwareIllegalOperationError || status == kAudioDevicePermissionsError
+    status == kAudioHardwareIllegalOperationError
 }
 
 func installStopHandlers() {
@@ -147,9 +147,103 @@ func installStopHandlers() {
         stopSources.append(source)
     }
     Thread {
-        while !FileHandle.standardInput.availableData.isEmpty {}
+        var byte: UInt8 = 0
+        while true {
+            let n = read(STDIN_FILENO, &byte, 1)
+            if n > 0 || (n < 0 && errno == EINTR) { continue }
+            break  // EOF or a read error
+        }
         queue.async { stopAndExit(0) }
     }.start()
+}
+
+// Single-producer single-consumer ring of mono samples. The IO thread (producer) never
+// allocates, locks or blocks: when the ring is full it drops the cycle and counts it. A writer
+// thread (consumer) drains it to stdout. Counters only grow; each side writes only its own.
+// OSMemoryBarrier orders the sample memory against the counters (Atomic needs macOS 15).
+final class Ring {
+    let capacity: Int
+    let samples: UnsafeMutablePointer<Float>
+    let writeCount = UnsafeMutablePointer<Int>.allocate(capacity: 1)  // producer-owned
+    let readCount = UnsafeMutablePointer<Int>.allocate(capacity: 1)  // consumer-owned
+    let droppedFrames = UnsafeMutablePointer<Int>.allocate(capacity: 1)  // producer-owned
+    let dataReady = DispatchSemaphore(value: 0)
+
+    init(capacity: Int) {
+        self.capacity = capacity
+        samples = .allocate(capacity: capacity)
+        samples.initialize(repeating: 0, count: capacity)
+        writeCount.initialize(to: 0)
+        readCount.initialize(to: 0)
+        droppedFrames.initialize(to: 0)
+    }
+}
+
+// IO thread: mix every channel of every buffer (interleaved or not) to mono, into the ring.
+func produce(_ ring: Ring, _ input: UnsafePointer<AudioBufferList>) {
+    let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+    var frames = Int.max
+    var totalChannels = 0
+    for buffer in buffers where buffer.mData != nil && buffer.mNumberChannels > 0 {
+        let channels = Int(buffer.mNumberChannels)
+        frames = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels))
+        totalChannels += channels
+    }
+    guard totalChannels > 0, frames > 0, frames != Int.max else { return }
+
+    let written = ring.writeCount.pointee
+    let read = ring.readCount.pointee
+    OSMemoryBarrier()  // don't overwrite samples the writer may still be reading
+    guard ring.capacity - (written - read) >= frames else {
+        ring.droppedFrames.pointee += frames
+        return
+    }
+    let scale = 1 / Float(totalChannels)
+    var slot = written % ring.capacity
+    for frame in 0..<frames {
+        var sum: Float = 0
+        for buffer in buffers where buffer.mData != nil && buffer.mNumberChannels > 0 {
+            let channels = Int(buffer.mNumberChannels)
+            let samples = buffer.mData!.assumingMemoryBound(to: Float.self)
+            let base = frame * channels
+            for channel in 0..<channels { sum += samples[base + channel] }
+        }
+        ring.samples[slot] = sum * scale
+        slot += 1
+        if slot == ring.capacity { slot = 0 }
+    }
+    OSMemoryBarrier()  // publish the samples before the count
+    ring.writeCount.pointee = written + frames
+    ring.dataReady.signal()
+}
+
+// Writer thread: drain the ring to stdout as raw float32 (arm64 is little-endian).
+func drain(_ ring: Ring) -> Never {
+    while true {
+        ring.dataReady.wait()
+        let written = ring.writeCount.pointee
+        OSMemoryBarrier()  // see the samples behind that count
+        var read = ring.readCount.pointee
+        while read < written {
+            let start = read % ring.capacity
+            let count = min(written - read, ring.capacity - start)
+            var bytes = UnsafeRawPointer(ring.samples + start)
+            var left = count * MemoryLayout<Float>.size
+            while left > 0 {
+                let n = write(STDOUT_FILENO, bytes, left)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    // EPIPE (the reader went away) or another write error: stop cleanly.
+                    stopAndExit(0)
+                }
+                bytes += n
+                left -= n
+            }
+            read += count
+            OSMemoryBarrier()  // finish reading those samples before handing the space back
+            ring.readCount.pointee = read
+        }
+    }
 }
 
 func runTap(deviceName: String) -> Never {
@@ -208,43 +302,11 @@ func runTap(deviceName: String) -> Never {
         fail(isPermissionError(status) ? "permission" : "failed", "Couldn't create the aggregate device: \(describe(status))")
     }
 
-    // The block runs on this serial queue rather than the real-time thread, so blocking on
-    // stdout is safe.
-    let ioQueue = DispatchQueue(label: "com.ember.audiotap.io")
-    let stdout = FileHandle.standardOutput
-    var mono = [Float]()
-    status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, ioQueue) { _, inInputData, _, _, _ in
-        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
-        // Count frames and channels across buffers (interleaved or not).
-        var frames = 0
-        var totalChannels = 0
-        for buffer in buffers where buffer.mData != nil && buffer.mNumberChannels > 0 {
-            let channels = Int(buffer.mNumberChannels)
-            frames = max(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels))
-            totalChannels += channels
-        }
-        guard frames > 0, totalChannels > 0 else { return }
-        if mono.count != frames { mono = [Float](repeating: 0, count: frames) }
-        for i in 0..<frames { mono[i] = 0 }
-        for buffer in buffers where buffer.mData != nil && buffer.mNumberChannels > 0 {
-            let channels = Int(buffer.mNumberChannels)
-            let samples = buffer.mData!.assumingMemoryBound(to: Float.self)
-            let count = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels))
-            for frame in 0..<count {
-                var sum: Float = 0
-                for channel in 0..<channels { sum += samples[frame * channels + channel] }
-                mono[frame] += sum
-            }
-        }
-        let scale = 1 / Float(totalChannels)
-        for i in 0..<frames { mono[i] *= scale }
-        let data = mono.withUnsafeBufferPointer { Data(buffer: $0) }  // arm64: little-endian
-        do {
-            try stdout.write(contentsOf: data)
-        } catch {
-            // EPIPE: the reader went away. Stop off this queue so AudioDeviceStop can't wait on us.
-            DispatchQueue.global().async { stopAndExit(0) }
-        }
+    // About 2 s of audio. The IOProc runs on the HAL's IO thread (nil queue), so it only mixes
+    // into the ring; the writer thread does the blocking stdout writes.
+    let ring = Ring(capacity: Int((format.mSampleRate * 2).rounded()))
+    status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) { _, inInputData, _, _, _ in
+        produce(ring, inInputData)
     }
     guard status == noErr, ioProcID != nil else {
         ioProcID = nil
@@ -254,12 +316,16 @@ func runTap(deviceName: String) -> Never {
 
     writeStderrLine(["ready": true, "sampleRate": Int(format.mSampleRate.rounded())])
 
+    let writer = Thread { drain(ring) }
+    writer.qualityOfService = .userInitiated
+    writer.start()
+
+    started = true  // so cleanup stops the device even if a stop lands mid-start
     status = AudioDeviceStart(aggregateID, ioProcID)
     guard status == noErr else {
         cleanup()
         fail(isPermissionError(status) ? "permission" : "failed", "Couldn't start the tap: \(describe(status))")
     }
-    started = true
 
     dispatchMain()
 }
