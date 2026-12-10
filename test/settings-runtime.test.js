@@ -23,3 +23,15 @@ test("every setting the store keeps reaches the running app", async () => {
   assert.equal(settings.localAiModelId, "gemma-4-e4b");
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test("coaching is on by default and the switch in Settings reaches the running app", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "settings-"));
+  const safeStorage = { isEncryptionAvailable: () => false };
+  const store = await new SettingsStore({ filePath: path.join(dir, "settings.json"), safeStorage, defaults: {} }).load();
+  assert.equal(getSettings(store.runtime()).coaching, true);
+  assert.equal(store.publicState().coaching, true);
+  await store.save({ coaching: false });
+  assert.equal(getSettings(store.runtime()).coaching, false);
+  assert.equal(store.publicState().coaching, false);
+  await fs.rm(dir, { recursive: true, force: true });
+});

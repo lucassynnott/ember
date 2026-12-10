@@ -199,6 +199,7 @@ export interface SettingsState {
   captureSharedScreens?: boolean
   whatsNewSeen?: string
   liveNudges?: boolean
+  coaching?: boolean
   aiProvider?: "openrouter" | "local"
   noteTemplate?: string
   localAiModelId?: string

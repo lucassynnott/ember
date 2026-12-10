@@ -132,6 +132,7 @@ class SettingsStore {
       captureSharedScreens: this.data.captureSharedScreens ?? true,
       whatsNewSeen: this.data.whatsNewSeen || "",
       liveNudges: this.data.liveNudges ?? true,
+      coaching: this.data.coaching ?? true,
       aiProvider: this.data.aiProvider === "local" ? "local" : "openrouter",
       noteTemplate: this.data.noteTemplate || "auto",
       localAiModelId: this.data.localAiModelId || "gemma-4-e2b-text",
@@ -225,6 +226,7 @@ class SettingsStore {
       captureSharedScreens: runtime.captureSharedScreens,
       whatsNewSeen: runtime.whatsNewSeen,
       liveNudges: runtime.liveNudges,
+      coaching: runtime.coaching,
       aiProvider: runtime.aiProvider,
       noteTemplate: runtime.noteTemplate,
       localAiModelId: runtime.localAiModelId,
@@ -316,6 +318,7 @@ class SettingsStore {
     if (typeof update.knowledgeEnabled === "boolean") this.data.knowledgeEnabled = update.knowledgeEnabled;
     if (typeof update.captureSharedScreens === "boolean") this.data.captureSharedScreens = update.captureSharedScreens;
     if (typeof update.liveNudges === "boolean") this.data.liveNudges = update.liveNudges;
+    if (typeof update.coaching === "boolean") this.data.coaching = update.coaching;
     if (["local", "openrouter"].includes(update.aiProvider)) this.data.aiProvider = update.aiProvider;
     if (typeof update.noteTemplate === "string" && /^[a-z-]{2,20}$/.test(update.noteTemplate)) this.data.noteTemplate = update.noteTemplate;
     if (typeof update.localAiModelId === "string" && /^[a-z0-9.-]{1,60}$/.test(update.localAiModelId)) this.data.localAiModelId = update.localAiModelId;
