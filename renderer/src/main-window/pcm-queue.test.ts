@@ -3,7 +3,7 @@ import { PcmQueue } from "./pcm-queue"
 
 describe("PcmQueue", () => {
   test("same rate passes samples through unchanged", () => {
-    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000 })
+    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000, primeSeconds: 0 })
     const input = new Float32Array(4800).map((_, index) => Math.sin(index / 10))
     queue.push(input)
     const out = new Float32Array(4800)
@@ -12,24 +12,26 @@ describe("PcmQueue", () => {
   })
 
   test("upsampling 24000 to 48000 doubles the length and stays monotonic", () => {
-    const queue = new PcmQueue({ inputRate: 24000, outputRate: 48000 })
+    const queue = new PcmQueue({ inputRate: 24000, outputRate: 48000, primeSeconds: 0 })
     queue.push(new Float32Array(1000).map((_, index) => index))
-    const out = new Float32Array(1800)
+    const out = new Float32Array(2000)
     queue.read(out)
-    expect(out.length).toBe(1800)
-    for (let index = 1; index < out.length; index += 1) expect(out[index]).toBeGreaterThan(out[index - 1])
+    // 1000 input samples at 2x yield 1999 interpolable outputs; the tail is zero.
+    const tail = out.findIndex((value, index) => index > 0 && value === 0)
+    expect(tail).toBe(1999)
+    for (let index = 1; index < tail; index += 1) expect(out[index]).toBeGreaterThan(out[index - 1])
     expect(out[1]).toBeCloseTo(0.5, 5)
   })
 
   test("underrun yields zeros", () => {
-    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000 })
+    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000, primeSeconds: 0 })
     const out = new Float32Array(128).fill(1)
     queue.read(out)
     expect(out.every((value) => value === 0)).toBe(true)
   })
 
   test("drops the oldest samples beyond maxSeconds", () => {
-    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000, maxSeconds: 2 })
+    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000, maxSeconds: 2, primeSeconds: 0 })
     queue.push(new Float32Array(144000).map((_, index) => index))
     expect(queue.bufferedSeconds).toBeLessThanOrEqual(2)
     const out = new Float32Array(4)
@@ -38,7 +40,7 @@ describe("PcmQueue", () => {
   })
 
   test("setInputRate changes the ratio for subsequent reads", () => {
-    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000 })
+    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000, primeSeconds: 0 })
     queue.push(new Float32Array(20000).map((_, index) => index))
     const first = new Float32Array(100)
     queue.read(first)
@@ -51,5 +53,63 @@ describe("PcmQueue", () => {
     const third = new Float32Array(100)
     queue.read(third)
     expect(third[99] - third[98]).toBeCloseTo(44100 / 48000, 5)
+  })
+
+  test("fractional position survives split reads and pushes", () => {
+    const make = () => new PcmQueue({ inputRate: 44100, outputRate: 48000, primeSeconds: 0 })
+    const ramp = new Float32Array(4000).map((_, index) => Math.sin(index / 7))
+    const whole = make()
+    whole.push(ramp)
+    const expected = new Float32Array(100)
+    whole.read(expected)
+
+    const split = make()
+    split.push(ramp.subarray(0, 60))
+    const a = new Float32Array(50)
+    split.read(a)
+    const b = new Float32Array(50)
+    split.push(ramp.subarray(60))
+    split.read(b)
+    const joined = new Float32Array(100)
+    joined.set(a)
+    joined.set(b, 50)
+    for (let index = 0; index < 100; index += 1) expect(joined[index]).toBeCloseTo(expected[index], 5)
+  })
+
+  test("underrun then push resumes with audio", () => {
+    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000, primeSeconds: 0 })
+    queue.push(new Float32Array(10).fill(1))
+    const first = new Float32Array(20)
+    queue.read(first)
+    expect(Array.from(first.subarray(0, 10)).every((value) => value === 1)).toBe(true)
+    expect(Array.from(first.subarray(10)).every((value) => value === 0)).toBe(true)
+    queue.push(new Float32Array(10).fill(2))
+    const second = new Float32Array(10)
+    queue.read(second)
+    expect(Array.from(second).every((value) => value === 2)).toBe(true)
+  })
+
+  test("primes before playing and re-primes after an underrun", () => {
+    const queue = new PcmQueue({ inputRate: 48000, outputRate: 48000 })
+    queue.push(new Float32Array(4800).fill(1))
+    const early = new Float32Array(100).fill(9)
+    queue.read(early)
+    expect(early.every((value) => value === 0)).toBe(true)
+    expect(queue.bufferedSeconds).toBeCloseTo(0.1, 5)
+    queue.push(new Float32Array(4800).fill(1))
+    const playing = new Float32Array(100)
+    queue.read(playing)
+    expect(playing.every((value) => value === 1)).toBe(true)
+    const drain = new Float32Array(20000)
+    queue.read(drain)
+    expect(drain[9499]).toBe(1)
+    expect(drain[9500]).toBe(0)
+    queue.push(new Float32Array(4800).fill(1))
+    const again = new Float32Array(100)
+    queue.read(again)
+    expect(again.every((value) => value === 0)).toBe(true)
+    queue.push(new Float32Array(4800).fill(1))
+    queue.read(again)
+    expect(again.every((value) => value === 1)).toBe(true)
   })
 })

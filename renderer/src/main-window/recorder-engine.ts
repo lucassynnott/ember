@@ -16,6 +16,7 @@ interface Session {
   microphoneStream: MediaStream
   systemStream?: MediaStream
   callAudioNode?: ScriptProcessorNode
+  callAudioSilence?: GainNode
   callAudioCleanup: Array<() => void>
   destination: MediaStreamAudioDestinationNode
   recorder: MediaRecorder
@@ -234,6 +235,7 @@ async function startRecording({
       microphoneStream,
       systemStream,
       callAudioNode,
+      callAudioSilence,
       callAudioCleanup,
       destination,
       recorder,
@@ -318,6 +320,7 @@ async function stopRecording() {
     session.callAudioNode.onaudioprocess = null
     session.callAudioNode.disconnect()
   }
+  session.callAudioSilence?.disconnect()
   session.destination.stream.getTracks().forEach((track) => track.stop())
   await session.audioContext.close()
   activeSession = null
