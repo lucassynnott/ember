@@ -1177,7 +1177,8 @@ function normalizeOutputName(name: string) {
 
 function CallAudioMeter({ name }: { name: string }) {
   const [level, setLevel] = useState(0)
-  const [problem, setProblem] = useState<"" | "not-found" | "silent" | "failed">("")
+  const [problem, setProblem] = useState<"" | "not-found" | "permission" | "silent" | "failed">("")
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -1198,7 +1199,7 @@ function CallAudioMeter({ name }: { name: string }) {
       .callAudioTestStart(name)
       .then((result) => {
         if (cancelled || !("error" in result)) return
-        setProblem(result.error === "not-found" ? "not-found" : "failed")
+        setProblem(result.error === "not-found" || result.error === "permission" ? result.error : "failed")
       })
       .catch(() => {
         if (!cancelled) setProblem("failed")
@@ -1209,9 +1210,20 @@ function CallAudioMeter({ name }: { name: string }) {
       window.clearTimeout(timer)
       void window.meetingRecorder.callAudioTestStop()
     }
-  }, [name])
+  }, [name, attempt])
 
-  if (problem === "not-found") return <FieldError>{name} isn't connected.</FieldError>
+  const tryAgain = problem ? (
+    <Button size="sm" variant="secondary" className="self-start" onClick={() => setAttempt((n) => n + 1)}>
+      Try again
+    </Button>
+  ) : null
+  if (problem === "not-found")
+    return (
+      <div className="flex flex-col gap-2">
+        <FieldError>{name} isn't connected.</FieldError>
+        {tryAgain}
+      </div>
+    )
   return (
     <div className="flex flex-col gap-2">
       <Progress value={Math.round(level * 100)} className="h-1.5 [&>[data-slot=progress-indicator]]:bg-live" aria-label="Call audio level" />
@@ -1219,9 +1231,14 @@ function CallAudioMeter({ name }: { name: string }) {
         <span className="text-[12px] text-muted-foreground">
           Nothing heard from {name} yet. Play something to it, or check Ember is allowed in System Settings → Privacy & Security → Screen & System Audio Recording.
         </span>
+      ) : problem === "permission" ? (
+        <FieldError>
+          Ember isn't allowed to listen to {name}. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.
+        </FieldError>
       ) : problem === "failed" ? (
         <FieldError>Couldn't listen to {name}.</FieldError>
       ) : null}
+      {tryAgain}
     </div>
   )
 }

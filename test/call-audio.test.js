@@ -16,6 +16,7 @@ const cmd = process.argv[2];
 if (cmd === "list") { process.stdout.write(JSON.stringify([{uid:"u1",name:"Chat"},{uid:"u2",name:"Music"}])+"\\n"); process.exit(0); }
 if (mode === "not-found") { process.stderr.write(JSON.stringify({error:"not-found",message:"nope"})+"\\n"); process.exit(2); }
 if (mode === "hang") { setInterval(()=>{},1000); process.stdin.resume(); return; }
+if (mode === "noisy") process.stderr.write(JSON.stringify({debug:{tapChannels:1}})+"\\n");
 process.stderr.write('{"ready":tr');
 setTimeout(() => {
   process.stderr.write('ue,"sampleRate":48000}\\n');
@@ -27,7 +28,7 @@ setTimeout(() => {
     setTimeout(() => { process.stderr.write(JSON.stringify({error:"failed",message:"x"})+"\\n"); process.exit(2); }, 50);
   }
 }, 20);
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => { if (mode === "noisy") process.stderr.write(JSON.stringify({dropped:3})+"\\n"); process.exit(0); });
 process.stdin.resume();
 process.on("SIGTERM", () => process.exit(0));
 `,
@@ -92,7 +93,32 @@ test("an error line after ready emits exit", async () => {
   await exited;
 });
 
-// Supervisor with fake timers and taps.
+test("unknown stderr JSON lines (debug, dropped) are ignored", async () => {
+  const tap = tapWith("noisy");
+  const exited = new Promise((r) => tap.once("exit", r));
+  assert.deepEqual(await tap.start("Chat"), { sampleRate: 48000 });
+  await tap.stop();
+  assert.equal(await exited, 0);
+});
+
+test("supervisor passes readyTimeoutMs through to its tap", async () => {
+  process.env.FAKE_MODE = "hang";
+  const sup = new CallAudioSupervisor({ name: "Chat", binaryPath: fake, readyTimeoutMs: 100 });
+  const t0 = Date.now();
+  await assert.rejects(sup.start(), (e) => e.code === "permission");
+  assert.ok(Date.now() - t0 < 5000);
+  sup.stop();
+});
+
+test("supervisor keeps the helper's error code on a failed first start", async () => {
+  process.env.FAKE_MODE = "not-found";
+  const sup = new CallAudioSupervisor({ name: "Nope", binaryPath: fake });
+  await assert.rejects(sup.start(), (e) => e.code === "not-found");
+  sup.stop();
+});
+
+// Supervisor with fake timers and taps. Plan steps: null = ready then PCM, "nodata" = ready but
+// no PCM, "manual" = ready and the test sends PCM, "fail" = start rejects, "pending" = start waits.
 function harness(extra = {}) {
   let t = 1000;
   const timers = [];
@@ -106,6 +132,7 @@ function harness(extra = {}) {
       tap.start = async () => {
         if (step === "fail") throw new Error("nope");
         if (step === "pending") await new Promise((r) => (tap.release = r));
+        if (!step) queueMicrotask(() => tap.emit("data", new Float32Array(1)));
         return { sampleRate: 48000 };
       };
       tap.stopped = false;
@@ -193,7 +220,48 @@ test("supervisor: data resets the silence window and is forwarded", async () => 
   h.taps[0].emit("data", new Float32Array(2));
   await h.advance(2000);
   assert.deepEqual(h.events, []);
-  assert.equal(got.length, 1);
+  assert.equal(got.length, 2); // the first chunk (which completed the start) and this one
+});
+
+test("supervisor: the first start resolves only once PCM arrives", async () => {
+  const h = harness({ plan: ["manual"] });
+  let resolved = false;
+  const started = h.sup.start().then((f) => {
+    resolved = true;
+    return f;
+  });
+  await h.advance(0);
+  assert.equal(resolved, false);
+  h.taps[0].emit("data", new Float32Array(1));
+  assert.deepEqual(await started, { sampleRate: 48000 });
+  assert.equal(h.sup.tap, h.taps[0]);
+});
+
+test("supervisor: a first start that's ready but sends no PCM rejects after firstDataMs", async () => {
+  const h = harness({ plan: ["nodata"] });
+  let error = null;
+  const started = h.sup.start().catch((e) => (error = e));
+  await h.advance(0); // let the start reach its PCM wait
+  await h.advance(1499);
+  assert.equal(error, null);
+  await h.advance(1);
+  await started;
+  assert.equal(error.code, "failed");
+  assert.equal(h.taps[0].stopped, true);
+  assert.equal(h.sup.tap, null);
+});
+
+test("supervisor: a retry that's ready but sends no PCM stays lost and retries again", async () => {
+  const h = harness({ plan: [null, "nodata", null] });
+  await h.sup.start();
+  await h.advance(3000); // lost
+  await h.advance(3000); // retry -> tap 2, ready but silent
+  await h.advance(1500); // no PCM in time
+  assert.deepEqual(h.events, ["lost"]);
+  assert.equal(h.taps[1].stopped, true);
+  await h.advance(3000); // retry -> tap 3 with PCM
+  assert.equal(h.taps.length, 3);
+  assert.deepEqual(h.events, ["lost", "format", "back"]);
 });
 
 test("supervisor: stop cancels pending retries", async () => {

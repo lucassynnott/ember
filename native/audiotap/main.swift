@@ -5,7 +5,9 @@
 //   meeting-notes-audiotap tap --device-name <name>
 //     -> stderr {"ready":true,"sampleRate":N}, then raw mono float32 LE PCM on stdout.
 // Errors -> stderr {"error":"not-found"|"permission"|"failed","message":"..."}, exit 2.
-// Stops on SIGTERM or when stdin closes, destroying the aggregate device and the tap.
+// Stops on SIGTERM or when stdin closes, destroying the aggregate device and the tap; if the ring
+// overflowed it writes {"dropped":N} (frames) to stderr first.
+// EMBER_AUDIOTAP_DEBUG=1 also writes {"debug":...} lines describing the tap and aggregate layout.
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -20,6 +22,12 @@ func writeStderrLine(_ object: [String: Any]) {
     else { return }
     line += "\n"
     FileHandle.standardError.write(line.data(using: .utf8)!)
+}
+
+let debugEnabled = ProcessInfo.processInfo.environment["EMBER_AUDIOTAP_DEBUG"] == "1"
+
+func debugLine(_ object: [String: Any]) {
+    if debugEnabled { writeStderrLine(["debug": object]) }
 }
 
 func fail(_ code: String, _ message: String) -> Never {
@@ -65,6 +73,7 @@ func outputChannelCount(_ device: AudioObjectID) -> Int {
 }
 
 struct OutputDevice {
+    let id: AudioObjectID
     let uid: String
     let name: String
 }
@@ -84,8 +93,30 @@ func outputDevices() -> [OutputDevice] {
             let uid = stringProperty(id, kAudioDevicePropertyDeviceUID),
             !uid.hasPrefix(ownAggregatePrefix)
         else { return nil }
-        return OutputDevice(uid: uid, name: stringProperty(id, kAudioObjectPropertyName) ?? uid)
+        return OutputDevice(id: id, uid: uid, name: stringProperty(id, kAudioObjectPropertyName) ?? uid)
     }
+}
+
+// 0-based indexes of the device's preferred stereo output pair, if it reports one.
+func preferredStereoChannels(_ device: AudioObjectID) -> [Int]? {
+    var addr = address(kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput)
+    var pair: [UInt32] = [0, 0]
+    var size = UInt32(MemoryLayout<UInt32>.size * 2)
+    guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &pair) == noErr, pair.allSatisfy({ $0 >= 1 }) else {
+        return nil
+    }
+    return pair.map { Int($0) - 1 }
+}
+
+// Channel count of each input buffer the device delivers, in IOProc order.
+func inputBufferChannels(_ device: AudioObjectID) -> [Int] {
+    var addr = address(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, raw) == noErr else { return [] }
+    return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self)).map { Int($0.mNumberChannels) }
 }
 
 // Same as normalizeLabel in src/capture-config.js: drop a trailing " (…)", trim, lowercase.
@@ -113,6 +144,7 @@ var started = false
 let cleanupLock = NSLock()
 var cleanedUp = false
 var stopSources: [DispatchSourceSignal] = []
+var activeRing: Ring?
 
 func cleanup() {
     cleanupLock.lock()
@@ -123,6 +155,7 @@ func cleanup() {
     if let ioProcID, aggregateID != kAudioObjectUnknown { AudioDeviceDestroyIOProcID(aggregateID, ioProcID) }
     if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
     if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
+    if let ring = activeRing, ring.droppedFrames.pointee > 0 { writeStderrLine(["dropped": ring.droppedFrames.pointee]) }
 }
 
 func stopAndExit(_ code: Int32 = 0) -> Never {
@@ -168,9 +201,13 @@ final class Ring {
     let readCount = UnsafeMutablePointer<Int>.allocate(capacity: 1)  // consumer-owned
     let droppedFrames = UnsafeMutablePointer<Int>.allocate(capacity: 1)  // producer-owned
     let dataReady = DispatchSemaphore(value: 0)
+    let tapChannels: Int  // channels in the tap's own input buffer
+    let mixChannels: [Int]  // which of them to average to mono
 
-    init(capacity: Int) {
+    init(capacity: Int, tapChannels: Int, mixChannels: [Int]) {
         self.capacity = capacity
+        self.tapChannels = tapChannels
+        self.mixChannels = mixChannels
         samples = .allocate(capacity: capacity)
         samples.initialize(repeating: 0, count: capacity)
         writeCount.initialize(to: 0)
@@ -179,17 +216,24 @@ final class Ring {
     }
 }
 
-// IO thread: mix every channel of every buffer (interleaved or not) to mono, into the ring.
+// IO thread: average the tap's chosen channels to mono, into the ring.
+// The aggregate's input holds the clock sub-device's own input streams first (on a GoXLR that's a
+// 23-channel input carrying its mic and line inputs) and the tap's stream last, so only the last
+// buffer with the tap's channel count is read. If it's missing this cycle, zeros keep PCM flowing.
 func produce(_ ring: Ring, _ input: UnsafePointer<AudioBufferList>) {
     let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-    var frames = Int.max
-    var totalChannels = 0
-    for buffer in buffers where buffer.mData != nil && buffer.mNumberChannels > 0 {
+    var tap: AudioBuffer?
+    var frames = 0
+    for buffer in buffers.reversed() where buffer.mData != nil && buffer.mNumberChannels > 0 {
         let channels = Int(buffer.mNumberChannels)
-        frames = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels))
-        totalChannels += channels
+        if channels == ring.tapChannels {
+            tap = buffer
+            frames = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels)
+            break
+        }
+        if frames == 0 { frames = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels) }
     }
-    guard totalChannels > 0, frames > 0, frames != Int.max else { return }
+    guard frames > 0 else { return }
 
     let written = ring.writeCount.pointee
     let read = ring.readCount.pointee
@@ -198,15 +242,15 @@ func produce(_ ring: Ring, _ input: UnsafePointer<AudioBufferList>) {
         ring.droppedFrames.pointee += frames
         return
     }
-    let scale = 1 / Float(totalChannels)
+    let samples = tap?.mData?.assumingMemoryBound(to: Float.self)
+    let channels = ring.tapChannels
+    let scale = 1 / Float(ring.mixChannels.count)
     var slot = written % ring.capacity
     for frame in 0..<frames {
         var sum: Float = 0
-        for buffer in buffers where buffer.mData != nil && buffer.mNumberChannels > 0 {
-            let channels = Int(buffer.mNumberChannels)
-            let samples = buffer.mData!.assumingMemoryBound(to: Float.self)
+        if let samples {
             let base = frame * channels
-            for channel in 0..<channels { sum += samples[base + channel] }
+            for channel in ring.mixChannels { sum += samples[base + channel] }
         }
         ring.samples[slot] = sum * scale
         slot += 1
@@ -255,8 +299,12 @@ func runTap(deviceName: String) -> Never {
     signal(SIGPIPE, SIG_IGN)
     installStopHandlers()
 
-    // Every process playing to this device (none excluded), on its first output stream.
+    // Every process playing to this device (none excluded), on its first output stream, mixed
+    // down to mono by the HAL. Without the mixdown the tap has the stream's full width (10 channels
+    // on a GoXLR's Chat, with a call's stereo on just two of them).
     let description = CATapDescription(__excludingProcesses: [], andDeviceUID: device.uid, withStream: 0)
+    description.isMixdown = true
+    description.isMono = true
     description.muteBehavior = .unmuted
     description.isPrivate = true
     description.name = "Ember call audio"
@@ -281,6 +329,18 @@ func runTap(deviceName: String) -> Never {
         cleanup()
         fail("failed", "Unexpected tap format (id \(format.mFormatID), \(format.mBitsPerChannel) bits)")
     }
+    let tapChannels = Int(format.mChannelsPerFrame)
+    guard tapChannels > 0, format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0 || tapChannels == 1 else {
+        cleanup()
+        fail("failed", "Unexpected tap layout (\(tapChannels) channels, flags \(format.mFormatFlags))")
+    }
+    // A mono or stereo tap is averaged whole. If the HAL ignored the mixdown, average only the
+    // device's stereo pair, which is where a call app's stereo lands.
+    var mixChannels = Array(0..<min(tapChannels, 2))
+    if tapChannels > 2, let pair = preferredStereoChannels(device.id), pair.allSatisfy({ $0 < tapChannels }) {
+        mixChannels = pair
+    }
+    debugLine(["tapChannels": tapChannels, "sampleRate": format.mSampleRate, "mixChannels": mixChannels])
 
     let aggregateUID = "\(ownAggregatePrefix).\(getpid())"
     let aggregateDescription: [String: Any] = [
@@ -288,6 +348,9 @@ func runTap(deviceName: String) -> Never {
         kAudioAggregateDeviceUIDKey: aggregateUID,
         kAudioAggregateDeviceIsPrivateKey: true,
         kAudioAggregateDeviceTapAutoStartKey: true,
+        // The tapped device is the clock, so IO runs (and silence still arrives) while nothing plays.
+        kAudioAggregateDeviceMainSubDeviceKey: device.uid,
+        kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: device.uid]],
         kAudioAggregateDeviceTapListKey: [
             [
                 kAudioSubTapUIDKey: description.uuid.uuidString,
@@ -304,7 +367,9 @@ func runTap(deviceName: String) -> Never {
 
     // About 2 s of audio. The IOProc runs on the HAL's IO thread (nil queue), so it only mixes
     // into the ring; the writer thread does the blocking stdout writes.
-    let ring = Ring(capacity: Int((format.mSampleRate * 2).rounded()))
+    debugLine(["aggregateInputBuffers": inputBufferChannels(aggregateID)])
+    let ring = Ring(capacity: Int((format.mSampleRate * 2).rounded()), tapChannels: tapChannels, mixChannels: mixChannels)
+    activeRing = ring
     status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) { _, inInputData, _, _, _ in
         produce(ring, inInputData)
     }
@@ -314,18 +379,20 @@ func runTap(deviceName: String) -> Never {
         fail("failed", "Couldn't install the IOProc: \(describe(status))")
     }
 
-    writeStderrLine(["ready": true, "sampleRate": Int(format.mSampleRate.rounded())])
-
-    let writer = Thread { drain(ring) }
-    writer.qualityOfService = .userInitiated
-    writer.start()
-
     started = true  // so cleanup stops the device even if a stop lands mid-start
     status = AudioDeviceStart(aggregateID, ioProcID)
     guard status == noErr else {
         cleanup()
         fail(isPermissionError(status) ? "permission" : "failed", "Couldn't start the tap: \(describe(status))")
     }
+    debugLine(["startedInputBuffers": inputBufferChannels(aggregateID)])
+
+    // Ready only once IO has started; the writer starts after it so no PCM comes before ready.
+    writeStderrLine(["ready": true, "sampleRate": Int(format.mSampleRate.rounded())])
+
+    let writer = Thread { drain(ring) }
+    writer.qualityOfService = .userInitiated
+    writer.start()
 
     dispatchMain()
 }

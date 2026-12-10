@@ -194,11 +194,15 @@ class CallAudioTap extends EventEmitter {
 }
 
 // Keeps one tap alive for a call: notices silence or exit, retries, and throttles notifications.
+// A start only counts once PCM arrives after ready (within firstDataMs), since a helper can say
+// ready and then deliver nothing.
 class CallAudioSupervisor extends EventEmitter {
   constructor({
     name,
     binaryPath,
-    createTap = () => new CallAudioTap({ binaryPath }),
+    readyTimeoutMs,
+    createTap = () => new CallAudioTap({ binaryPath, readyTimeoutMs }),
+    firstDataMs = 1500,
     retryMs = 3000,
     silenceMs = 3000,
     notifyEveryMs = 60000,
@@ -207,7 +211,7 @@ class CallAudioSupervisor extends EventEmitter {
     clearTimer = clearTimeout,
   }) {
     super();
-    Object.assign(this, { name, createTap, retryMs, silenceMs, notifyEveryMs, now, setTimer, clearTimer });
+    Object.assign(this, { name, createTap, firstDataMs, retryMs, silenceMs, notifyEveryMs, now, setTimer, clearTimer });
     this.tap = null;
     this.stopped = false;
     this.lastData = 0;
@@ -215,20 +219,71 @@ class CallAudioSupervisor extends EventEmitter {
     this.lostEmitted = false;
     this.watchdog = null;
     this.retryTimer = null;
+    this.pendingFinish = null;
   }
 
   async start() {
     const tap = this.createTap();
-    const format = await tap.start(this.name);
-    if (this.stopped) {
-      tap.stop();
-      return format;
+    let started;
+    try {
+      started = await this.launch(tap);
+    } catch (err) {
+      Promise.resolve(tap.stop()).catch(() => {});
+      throw err;
     }
-    this.attach(tap);
-    return format;
+    if (this.stopped) {
+      Promise.resolve(tap.stop()).catch(() => {});
+      return started.format;
+    }
+    this.attach(tap, started.first);
+    return started.format;
   }
 
-  attach(tap) {
+  // Starts the tap and waits for its first PCM chunk after ready -> { format, first }.
+  // Rejects if the start fails, the helper exits, or no PCM arrives within firstDataMs.
+  launch(tap) {
+    return new Promise((resolve, reject) => {
+      let format = null;
+      let first = null;
+      let timer = null;
+      let done = false;
+      const finish = (err) => {
+        if (done) return;
+        done = true;
+        this.clearTimer(timer);
+        if (this.pendingFinish === finish) this.pendingFinish = null;
+        tap.removeListener("data", onData);
+        tap.removeListener("exit", onExit);
+        if (err) reject(err);
+        else resolve({ format, first });
+      };
+      const onData = (samples) => {
+        if (first) return;
+        first = samples;
+        if (format) finish();
+      };
+      // Before ready the start's own rejection carries the helper's error code.
+      const onExit = () => {
+        if (format) finish(tapError("failed", "The audio helper exited before sending audio"));
+      };
+      this.pendingFinish = finish;
+      tap.on("data", onData);
+      tap.on("exit", onExit);
+      let starting;
+      try {
+        starting = Promise.resolve(tap.start(this.name));
+      } catch (err) {
+        starting = Promise.reject(err);
+      }
+      starting.then((started) => {
+        format = started;
+        if (this.stopped || first) return finish();
+        timer = this.setTimer(() => finish(tapError("failed", `No audio arrived from ${this.name}`)), this.firstDataMs);
+      }, finish);
+    });
+  }
+
+  attach(tap, first) {
     this.tap = tap;
     this.lastData = this.now();
     tap.on("data", (samples) => {
@@ -240,6 +295,7 @@ class CallAudioSupervisor extends EventEmitter {
       if (this.tap === tap) this.drop();
     });
     this.armWatchdog(tap, this.silenceMs);
+    if (first) this.emit("data", first);
   }
 
   armWatchdog(tap, delay) {
@@ -288,13 +344,13 @@ class CallAudioSupervisor extends EventEmitter {
     if (this.stopped) return;
     const tap = this.createTap();
     try {
-      const format = await tap.start(this.name);
+      const { format, first } = await this.launch(tap);
       if (this.stopped) {
         tap.stop();
         return;
       }
-      this.attach(tap);
-      this.emit("format", format);
+      this.emit("format", format); // before the first chunk, so the resampler follows it
+      this.attach(tap, first);
       this.notifyBack();
     } catch {
       Promise.resolve(tap.stop()).catch(() => {});
@@ -304,6 +360,7 @@ class CallAudioSupervisor extends EventEmitter {
 
   stop() {
     this.stopped = true;
+    if (this.pendingFinish) this.pendingFinish();
     this.clearTimer(this.watchdog);
     this.clearTimer(this.retryTimer);
     const tap = this.tap;
