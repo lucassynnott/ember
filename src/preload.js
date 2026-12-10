@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   coachSetFramework: (id) => ipcRenderer.invoke("coach:set-framework", id),
   coachToggleItem: (id) => ipcRenderer.invoke("coach:toggle-item", id),
   coachShowChip: () => ipcRenderer.invoke("coach:show-chip"),
+  coachingGet: () => ipcRenderer.invoke("coaching:get"),
+  coachingSet: (on) => ipcRenderer.invoke("coaching:set", on),
+  onCoachingState: (handler) => {
+    const listener = (_event, state) => handler(state);
+    ipcRenderer.on("coaching:state", listener);
+    return () => ipcRenderer.removeListener("coaching:state", listener);
+  },
   coachFocus: () => ipcRenderer.invoke("coach:focus"),
   coachSetFocus: (id) => ipcRenderer.invoke("coach:set-focus", id),
   coachCall: (id) => ipcRenderer.invoke("coach:call", id),

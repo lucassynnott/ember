@@ -42,6 +42,7 @@ const { pastMeetingsWith, prepMessages, seriesMeetings, upcomingEvents } = requi
 const { joinTarget } = require("./join-link");
 const { KnowledgeBase, PLAYBOOK_WORDS, knowledgeBlock } = require("./knowledge");
 const { CallCoach } = require("./call-coach");
+const { callCoachingOn, startingCoaching } = require("./coaching-switch");
 const { CoachChip } = require("./coach-chip");
 const { knowledgeQuery } = require("./call-goals");
 const { FOCUSES, TipFeedback, focusProgress, parseScorecard, scorecardMessages, weeklyFocus } = require("./coach-loop");
@@ -1180,12 +1181,15 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       voiceNotes: [],
       zoomVoices: new Map(),
       nudges: new NudgeScheduler({ frequency: settings.liveNudgeFrequency, startedAt: startedAt.getTime() }),
+      // Coach and tips for this call: starts from Settings, flipped by the switch next to Stop.
+      coachingOn: startingCoaching(settings),
     };
     currentRecording = recording;
     if (settings.aiLocal && settings.aiKey) void localAI?.warm();
     recorderWindow.webContents.send("meeting:reset", recording.startedAt.getTime());
     startScreenWatcher(recording);
     startCallCoach(recording);
+    recorderWindow.webContents.send("coaching:state", coachingState());
     void lookUpCalendarEvent(recording).then((event) => {
       if (!event || currentRecording !== recording) return;
       recording.calendar = event;
@@ -2301,7 +2305,7 @@ const NUDGE_VISIBLE_MS = 30_000;
 async function maybeNudge({ trigger = null } = {}) {
   const recording = currentRecording;
   if (!recording?.nudges || nudgeInFlight || phase !== "recording") return;
-  if (settings.liveNudges === false || !settings.aiKey) return;
+  if (settings.liveNudges === false || !settings.aiKey || !callCoachingOn(settings, recording)) return;
   await tipFeedback?.load();
   recording.nudges.setFrequency(tipFeedback ? tipFeedback.adjustedFrequency(settings.liveNudgeFrequency) : settings.liveNudgeFrequency);
   const transcript = transcriptText(recording);
@@ -2345,7 +2349,7 @@ async function maybeNudge({ trigger = null } = {}) {
     });
     const tip = parseNudge(raw);
     // The call may have ended, or you may have opened the card, while the model was thinking.
-    if (!tip || currentRecording !== recording || askCard?.visible || recording.nudges.isRepeat(tip.text)) return;
+    if (!tip || currentRecording !== recording || !callCoachingOn(settings, recording) || askCard?.visible || recording.nudges.isRepeat(tip.text)) return;
     recording.nudges.record(tip.text);
     const sources = Object.fromEntries(Object.entries(knowledge.sources).filter(([id]) => tip.cite.includes(id)));
     const cited = tip.cite.filter((id) => !id.startsWith("kb:")).map((id) => `[[${id}]]`).join(" ");
@@ -2409,6 +2413,7 @@ function publishCoach(recording) {
 }
 
 function startCallCoach(recording) {
+  if (!callCoachingOn(settings, recording)) return;
   if (settings.coachCues === false && settings.callGoals === false && settings.knowledgeCues === false) return;
   const coach = new CallCoach({
     startedAt: recording.startedAt.getTime(),
@@ -2420,6 +2425,8 @@ function startCallCoach(recording) {
     local: Boolean(settings.aiLocal),
   });
   recording.coach = coach;
+  // Turned back on mid-call: the calendar event was looked up when the call started.
+  if (recording.calendar) coach.setCalendar(recording.calendar);
   coach.on("state", () => publishCoach(recording));
   coach.on("error", (error) => console.error("Live coach:", error.message));
   publishCoach(recording);
@@ -2454,8 +2461,34 @@ function stopCallCoach(recording) {
   coachChip?.hide();
 }
 
+function coachingState() {
+  const recording = currentRecording;
+  return { active: Boolean(recording), on: recording ? callCoachingOn(settings, recording) : startingCoaching(settings) };
+}
+
+/** The switch next to Stop: turns the coach and tips off (really stopping them) or back on for this call only. */
+function setCallCoaching(on) {
+  const recording = currentRecording;
+  if (!recording) return coachingState();
+  recording.coachingOn = Boolean(on);
+  if (recording.coachingOn) {
+    if (!recording.coach) startCallCoach(recording);
+  } else {
+    stopCallCoach(recording);
+    recording.coach = null;
+    clearTimeout(nudgeHideTimer);
+    currentNudge = null;
+    if (askCard?.visible && askCard.state?.kind === "nudge") askCard.hide();
+    recorderWindow?.webContents.send("coach:state", null);
+  }
+  const state = coachingState();
+  recorderWindow?.webContents.send("coaching:state", state);
+  return state;
+}
+
 async function coachChipAction(name, value) {
   const recording = currentRecording;
+  if (name === "coaching-off") setCallCoaching(false);
   if (name === "toggle-item" && recording?.coach) recording.coach.toggleItem(String(value));
   if (name === "hide") {
     if (recording) recording.coachHidden = true;
@@ -2470,6 +2503,8 @@ async function coachChipAction(name, value) {
 }
 
 ipcMain.handle("coach:state", () => currentRecording?.coach?.state() || null);
+ipcMain.handle("coaching:get", () => coachingState());
+ipcMain.handle("coaching:set", (_event, on) => setCallCoaching(on === true));
 ipcMain.handle("coach:modes", () => Object.entries(COACH_MODES).map(([id, mode]) => ({ id, label: mode.label, description: mode.description })));
 ipcMain.handle("coach:set-goal", (_event, text) => {
   currentRecording?.coach?.setGoal(text);
