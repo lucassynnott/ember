@@ -161,8 +161,8 @@ func runTap(deviceName: String) -> Never {
     signal(SIGPIPE, SIG_IGN)
     installStopHandlers()
 
-    let description = CATapDescription(stereoMixdownOfProcesses: [])
-    description.deviceUID = device.uid
+    // Every process playing to this device (none excluded), on its first output stream.
+    let description = CATapDescription(__excludingProcesses: [], andDeviceUID: device.uid, withStream: 0)
     description.muteBehavior = .unmuted
     description.isPrivate = true
     description.name = "Ember call audio"
