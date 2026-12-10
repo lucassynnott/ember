@@ -106,15 +106,27 @@ class CallAudioTap extends EventEmitter {
           return;
         }
         if (msg && msg.ready === true && !ready) {
+          const sampleRate = Number(msg.sampleRate);
+          if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+            helperError = { code: "failed", message: "The audio helper reported an invalid sample rate" };
+            settle(reject, tapError("failed", helperError.message));
+            this.stop();
+            return;
+          }
           ready = true;
-          settle(resolve, { sampleRate: Number(msg.sampleRate) });
+          settle(resolve, { sampleRate });
         } else if (msg && typeof msg.error === "string") {
           const code = ["not-found", "permission", "failed"].includes(msg.error) ? msg.error : "failed";
           helperError = { code, message: msg.message || msg.error };
           if (ready) {
             // Started after ready, then died: the tap is over.
-            this.ended = true;
-            this.emit("exit", 2);
+            if (!this.ended) {
+              this.ended = true;
+              this.emit("exit", 2);
+            }
+          } else {
+            settle(reject, tapError(code, helperError.message));
+            this.stop();
           }
         }
       };
@@ -144,7 +156,14 @@ class CallAudioTap extends EventEmitter {
         helperError = helperError || { code: "failed", message: err.message };
         endTap(null);
       });
-      child.on("close", (code) => endTap(code));
+      child.on("close", (code) => {
+        if (stderrBuf) {
+          const rest = stderrBuf;
+          stderrBuf = "";
+          handleLine(rest);
+        }
+        endTap(code);
+      });
     });
   }
 
@@ -193,6 +212,7 @@ class CallAudioSupervisor extends EventEmitter {
     this.stopped = false;
     this.lastData = 0;
     this.lastNotify = null;
+    this.lostEmitted = false;
     this.watchdog = null;
     this.retryTimer = null;
   }
@@ -232,11 +252,20 @@ class CallAudioSupervisor extends EventEmitter {
     }, delay);
   }
 
-  notify(event) {
+  // Throttling applies to "lost" only; a suppressed "lost" suppresses its paired "back".
+  notifyLost() {
+    if (this.lostEmitted) return;
     const t = this.now();
     if (this.lastNotify !== null && t - this.lastNotify < this.notifyEveryMs) return;
     this.lastNotify = t;
-    this.emit(event);
+    this.lostEmitted = true;
+    this.emit("lost");
+  }
+
+  notifyBack() {
+    if (!this.lostEmitted) return;
+    this.lostEmitted = false;
+    this.emit("back");
   }
 
   drop() {
@@ -246,7 +275,7 @@ class CallAudioSupervisor extends EventEmitter {
     this.clearTimer(this.watchdog);
     old.removeAllListeners("data");
     Promise.resolve(old.stop()).catch(() => {});
-    this.notify("lost");
+    this.notifyLost();
     this.scheduleRetry();
   }
 
@@ -266,7 +295,7 @@ class CallAudioSupervisor extends EventEmitter {
       }
       this.attach(tap);
       this.emit("format", format);
-      this.notify("back");
+      this.notifyBack();
     } catch {
       Promise.resolve(tap.stop()).catch(() => {});
       if (!this.stopped) this.scheduleRetry();

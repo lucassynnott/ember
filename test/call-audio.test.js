@@ -1,4 +1,4 @@
-const test = require("node:test");
+const { test, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -33,6 +33,7 @@ process.on("SIGTERM", () => process.exit(0));
 `,
 );
 fs.chmodSync(fake, 0o755);
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 function tapWith(mode, opts = {}) {
   process.env.FAKE_MODE = mode;
@@ -79,6 +80,11 @@ test("a helper that never says ready is killed and rejects with permission", asy
   await assert.rejects(tap.start("Chat"), (e) => e.code === "permission");
 });
 
+test("an error line before ready rejects right away", async () => {
+  const tap = tapWith("not-found", { readyTimeoutMs: 60000 });
+  await assert.rejects(tap.start("Nope"), (e) => e.code === "not-found");
+});
+
 test("an error line after ready emits exit", async () => {
   const tap = tapWith("late-error");
   const exited = new Promise((r) => tap.once("exit", r));
@@ -99,6 +105,7 @@ function harness(extra = {}) {
       const step = plan[taps.length];
       tap.start = async () => {
         if (step === "fail") throw new Error("nope");
+        if (step === "pending") await new Promise((r) => (tap.release = r));
         return { sampleRate: 48000 };
       };
       tap.stopped = false;
@@ -132,7 +139,9 @@ function harness(extra = {}) {
   return { sup, taps, advance, events, timers };
 }
 
-test("supervisor: silence -> lost once, retry, then format and back", async () => {
+const count = (h, e) => h.events.filter((x) => x === e).length;
+
+test("supervisor: silence -> lost once, retry after retryMs, then format and back", async () => {
   const h = harness();
   await h.sup.start();
   await h.advance(3000);
@@ -141,33 +150,38 @@ test("supervisor: silence -> lost once, retry, then format and back", async () =
   assert.equal(h.taps[0].stopped, true);
   await h.advance(3000);
   assert.equal(h.taps.length, 2);
-  assert.deepEqual(h.events, ["lost", "format"]);
-  await h.advance(60000);
-  // the new tap is silent too; but the throttle window has passed so lost is allowed again
-  assert.ok(h.events.includes("lost"));
+  assert.deepEqual(h.events, ["lost", "format", "back"]);
 });
 
-test("supervisor: back is emitted once the throttle window has passed", async () => {
-  const h = harness({ plan: [null, "fail", "fail"] });
+test("supervisor: back is emitted even when recovery is within the notify window", async () => {
+  const h = harness({ plan: [null, "fail", null] });
   await h.sup.start();
   await h.advance(3000); // lost
-  await h.advance(3000); // retry 1 fails
-  await h.advance(3000); // retry 2 fails
-  await h.advance(60000);
-  await h.advance(3000); // retry 3 succeeds
-  assert.ok(h.events.includes("back"));
-  assert.equal(h.events.filter((e) => e === "lost").length, 1);
+  await h.advance(3000); // retry fails
+  await h.advance(3000); // retry succeeds, still well within 60 s
+  assert.deepEqual(h.events, ["lost", "format", "back"]);
 });
 
-test("supervisor: second drop within notifyEveryMs still retries without a second lost", async () => {
+test("supervisor: a throttled lost suppresses its paired back but still retries", async () => {
   const h = harness();
   await h.sup.start();
   await h.advance(3000); // lost
-  await h.advance(3000); // retry -> tap 2
-  await h.taps[1].emit("exit", 1); // drops again right away
-  assert.equal(h.events.filter((e) => e === "lost").length, 1);
-  await h.advance(3000);
+  await h.advance(3000); // retry -> tap 2, back
+  assert.deepEqual(h.events, ["lost", "format", "back"]);
+  h.taps[1].emit("exit", 1); // second drop inside the window
+  assert.equal(count(h, "lost"), 1);
+  await h.advance(3000); // retry -> tap 3
   assert.equal(h.taps.length, 3);
+  assert.deepEqual(h.events, ["lost", "format", "back", "format"]);
+});
+
+test("supervisor: lost is emitted again after a back once the window has passed", async () => {
+  const h = harness();
+  await h.sup.start();
+  await h.advance(3000); // lost
+  await h.advance(3000); // back
+  await h.advance(60000); // tap 2 silent, window passed
+  assert.equal(count(h, "lost"), 2);
 });
 
 test("supervisor: data resets the silence window and is forwarded", async () => {
@@ -189,4 +203,28 @@ test("supervisor: stop cancels pending retries", async () => {
   h.sup.stop();
   await h.advance(10000);
   assert.equal(h.taps.length, 1);
+});
+
+test("supervisor: stop during an in-flight retry stops the new tap and emits nothing", async () => {
+  const h = harness({ plan: [null, "pending"] });
+  await h.sup.start();
+  await h.advance(3000); // lost
+  await h.advance(3000); // retry starts, still pending
+  assert.equal(h.taps.length, 2);
+  h.sup.stop();
+  h.taps[1].release();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.taps[1].stopped, true);
+  assert.deepEqual(h.events, ["lost"]);
+  assert.equal(h.sup.tap, null);
+});
+
+test("supervisor: stop during the first start stops that tap", async () => {
+  const h = harness({ plan: ["pending"] });
+  const started = h.sup.start();
+  h.sup.stop();
+  h.taps[0].release();
+  await started;
+  assert.equal(h.taps[0].stopped, true);
+  assert.equal(h.sup.tap, null);
 });
