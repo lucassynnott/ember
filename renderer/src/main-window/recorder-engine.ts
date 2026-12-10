@@ -2,6 +2,8 @@
 // process, and sends 16 kHz PCM segments from each source for live transcription.
 // Ported unchanged in behaviour from the original recorder renderer.
 
+import { PcmQueue } from "./pcm-queue"
+
 type Source = "microphone" | "system"
 
 interface LiveCapture {
@@ -12,7 +14,9 @@ interface LiveCapture {
 interface Session {
   audioContext: AudioContext
   microphoneStream: MediaStream
-  systemStream: MediaStream
+  systemStream?: MediaStream
+  callAudioNode?: ScriptProcessorNode
+  callAudioCleanup: Array<() => void>
   destination: MediaStreamAudioDestinationNode
   recorder: MediaRecorder
   chunkQueue: Promise<unknown>
@@ -167,33 +171,58 @@ function createLivePcmCapture(
 async function startRecording({
   microphoneLabel = "Microphone",
   mappedSystemOutputLabel = "System Audio",
+  callAudio = null,
 }: {
   microphoneLabel?: string
   mappedSystemOutputLabel?: string
+  callAudio?: { device: string; sampleRate: number } | null
 }) {
   if (activeSession) throw new Error("A recording is already active.")
   onStatus("Opening microphone and system audio…")
   let microphoneStream: MediaStream | undefined
   let systemStream: MediaStream | undefined
   let audioContext: AudioContext | undefined
+  let callAudioNode: ScriptProcessorNode | undefined
+  let callAudioSilence: GainNode | undefined
+  const callAudioCleanup: Array<() => void> = []
 
   try {
     microphoneStream = await openPreferredMicrophone(microphoneLabel)
-    systemStream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })
-    const systemAudioTracks = systemStream.getAudioTracks()
-    if (systemAudioTracks.length === 0) {
-      throw new Error(
-        `macOS loopback capture returned no system audio track. Confirm Screen & System Audio Recording permission and that “${mappedSystemOutputLabel}” is the active output.`,
-      )
+    let systemAudioTracks: MediaStreamTrack[] = []
+    if (!callAudio) {
+      systemStream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })
+      systemAudioTracks = systemStream.getAudioTracks()
+      if (systemAudioTracks.length === 0) {
+        throw new Error(
+          `macOS loopback capture returned no system audio track. Confirm Screen & System Audio Recording permission and that “${mappedSystemOutputLabel}” is the active output.`,
+        )
+      }
+      systemStream.getVideoTracks().forEach((track) => track.stop())
     }
-    systemStream.getVideoTracks().forEach((track) => track.stop())
 
     audioContext = new AudioContext({ latencyHint: "interactive" })
     await audioContext.resume()
     const mix = audioContext.createGain()
     const destination = audioContext.createMediaStreamDestination()
     const microphoneSource = audioContext.createMediaStreamSource(microphoneStream)
-    const systemSource = audioContext.createMediaStreamSource(new MediaStream(systemAudioTracks))
+    let systemSource: AudioNode
+    if (callAudio) {
+      const queue = new PcmQueue({ inputRate: callAudio.sampleRate, outputRate: audioContext.sampleRate })
+      callAudioNode = audioContext.createScriptProcessor(4096, 1, 1)
+      callAudioNode.onaudioprocess = (event) => queue.read(event.outputBuffer.getChannelData(0))
+      // A zero-gain path to the destination keeps the processor running.
+      callAudioSilence = audioContext.createGain()
+      callAudioSilence.gain.value = 0
+      callAudioNode.connect(callAudioSilence)
+      callAudioSilence.connect(audioContext.destination)
+      callAudioCleanup.push(
+        window.meetingRecorder.onCallAudioPcm((pcm) => queue.push(new Float32Array(pcm))),
+        window.meetingRecorder.onCallAudioFormat((format) => queue.setInputRate(format.sampleRate)),
+      )
+      systemSource = callAudioNode
+    } else {
+      systemSource = audioContext.createMediaStreamSource(new MediaStream(systemAudioTracks))
+    }
     microphoneSource.connect(mix)
     systemSource.connect(mix)
     mix.connect(destination)
@@ -204,6 +233,8 @@ async function startRecording({
       audioContext,
       microphoneStream,
       systemStream,
+      callAudioNode,
+      callAudioCleanup,
       destination,
       recorder,
       chunkQueue: Promise.resolve(),
@@ -227,9 +258,15 @@ async function startRecording({
     return {
       mimeType: recorder.mimeType,
       microphoneLabel,
-      systemAudioTracks: systemAudioTracks.map((track) => track.label || "System audio"),
+      systemAudioTracks: callAudio
+        ? [callAudio.device]
+        : systemAudioTracks.map((track) => track.label || "System audio"),
     }
   } catch (error) {
+    callAudioCleanup.forEach((cleanup) => cleanup())
+    if (callAudioNode) callAudioNode.onaudioprocess = null
+    callAudioNode?.disconnect()
+    callAudioSilence?.disconnect()
     microphoneStream?.getTracks().forEach((track) => track.stop())
     systemStream?.getTracks().forEach((track) => track.stop())
     if (audioContext && audioContext.state !== "closed") await audioContext.close()
@@ -275,7 +312,12 @@ async function stopRecording() {
   })
   await session.chunkQueue
   session.microphoneStream.getTracks().forEach((track) => track.stop())
-  session.systemStream.getTracks().forEach((track) => track.stop())
+  session.systemStream?.getTracks().forEach((track) => track.stop())
+  session.callAudioCleanup.forEach((cleanup) => cleanup())
+  if (session.callAudioNode) {
+    session.callAudioNode.onaudioprocess = null
+    session.callAudioNode.disconnect()
+  }
   session.destination.stream.getTracks().forEach((track) => track.stop())
   await session.audioContext.close()
   activeSession = null
