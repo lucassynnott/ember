@@ -79,7 +79,7 @@ import { WhatsNew } from "./whats-new"
 import { LiveHelp } from "./live-help"
 import { MeetingsPage, errorText, useLibrary, type FolderFilter } from "./meetings"
 import { RecordingsPage } from "./recordings"
-import { LiveCoachPanel } from "./call-coach"
+import { CoachingSwitch, LiveCoachPanel } from "./call-coach"
 import { PracticePage } from "./practice"
 import { permissionsGranted, useMeeting, type MeetingState } from "./store"
 
@@ -155,6 +155,7 @@ function TitleBar({ meeting, home = false }: { meeting: MeetingState; home?: boo
             {finishing ? finishing.message : meeting.message}
           </span>
         ) : null}
+        {recording ? <CoachingSwitch /> : null}
         {recording ? (
           <Button
             className="no-drag h-9 bg-rec bg-none px-8 text-[15px] text-[#18181b] hover:bg-rec/85"

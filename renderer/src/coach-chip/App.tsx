@@ -123,6 +123,9 @@ export function App() {
               <Button variant="ghost" size="xs" className="text-faint" onClick={() => window.coachChip.action("hide")}>
                 Hide this call
               </Button>
+              <Button variant="ghost" size="xs" className="text-faint" onClick={() => window.coachChip.action("coaching-off")}>
+                Coaching off
+              </Button>
             </footer>
           </div>
         ) : null}

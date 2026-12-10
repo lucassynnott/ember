@@ -778,7 +778,10 @@ export interface MeetingRecorderBridge {
   coachFocus(): Promise<CoachFocusState>
   coachSetFocus(id: string): Promise<boolean>
   coachCall(id: string): Promise<CallCoaching | null>
-  onCoachState(handler: (state: CoachState) => void): () => void
+  onCoachState(handler: (state: CoachState | null) => void): () => void
+  coachingGet(): Promise<CoachingSwitchState>
+  coachingSet(on: boolean): Promise<CoachingSwitchState>
+  onCoachingState(handler: (state: CoachingSwitchState) => void): () => void
   onCoachScorecard(handler: (change: { id: string }) => void): () => void
   onOpenLive(handler: () => void): void
   roleplayScenarios(): Promise<{ scenarios: { id: string; label: string }[]; hasKnowledge: boolean; hasAi: boolean; voice: boolean }>
@@ -1010,6 +1013,12 @@ export interface RoleplayReply {
   history: { role: "you" | "them"; text: string }[]
 }
 
+/** Coaching and tips for the call in progress: `active` while recording, `on` for this call (or the Settings default). */
+export interface CoachingSwitchState {
+  active: boolean
+  on: boolean
+}
+
 /** The live coach's state for a call: goal, checklist, the latest cue and time left. */
 export interface CoachState {
   goal: { text: string; why?: string; source: "suggested" | "you"; sources?: Record<string, CoachSource> } | null
@@ -1027,7 +1036,7 @@ export interface CoachChipBridge {
   state(): Promise<unknown>
   onState(handler: (state: unknown) => void): void
   resize(height: number): void
-  action(name: "toggle-item" | "hide" | "open-live" | "open-source" | "settings", value?: string): void
+  action(name: "toggle-item" | "hide" | "coaching-off" | "open-live" | "open-source" | "settings", value?: string): void
 }
 
 export interface ClipboardPickerBridge {

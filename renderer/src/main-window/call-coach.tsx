@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import type { CallCoaching, CoachFocusState, CoachSource, CoachState } from "@/types/bridge"
 
@@ -41,6 +43,33 @@ export function useCoachState() {
     return window.meetingRecorder.onCoachState(setState)
   }, [])
   return [state, setState] as const
+}
+
+/** Next to Stop: coach and tips on or off for this call only. Settings → Coaching sets how calls start. */
+export function CoachingSwitch() {
+  const [on, setOn] = useState(true)
+  useEffect(() => {
+    void window.meetingRecorder.coachingGet().then((state) => setOn(state.on)).catch(() => {})
+    return window.meetingRecorder.onCoachingState((state) => setOn(state.on))
+  }, [])
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <label className="no-drag flex cursor-pointer items-center gap-2 text-[13px] text-muted-foreground">
+          Coaching
+          <Switch
+            checked={on}
+            aria-label="Coaching and tips for this call"
+            onCheckedChange={(checked) => {
+              setOn(checked)
+              void window.meetingRecorder.coachingSet(checked).then((state) => setOn(state.on)).catch(() => {})
+            }}
+          />
+        </label>
+      </TooltipTrigger>
+      <TooltipContent>{on ? "Coach and tips are on for this call" : "Coach and tips are off for this call"}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 /** The call's goal and checklist in the live view, where you can change them. */

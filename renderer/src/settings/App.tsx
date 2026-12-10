@@ -2422,7 +2422,7 @@ function ZoomSection({ settings, save }: { settings: SettingsState; save: Save }
           <Switch
             id="live-nudges"
             checked={settings.liveNudges !== false && Boolean(settings.aiReady)}
-            disabled={!settings.aiReady}
+            disabled={!settings.aiReady || settings.coaching === false}
             onCheckedChange={(checked) => void save({ liveNudges: checked })}
           />
         </Field>
@@ -2506,11 +2506,25 @@ function CoachingSection({ settings, save }: { settings: SettingsState; save: Sa
   }, [])
   const mode = settings.coachMode || "sales"
   const noKnowledge = !settings.knowledgeEnabled || !settings.knowledgeFolders?.length
+  const coachingOff = settings.coaching === false
 
   return (
     <>
       <SectionHeader title="Coaching" description="A coach on your calls: a goal and checklist for each one, quiet cues on how you're coming across, tips from your own playbooks, and a scorecard after." />
       <FieldGroup>
+        <Field orientation="horizontal">
+          <FieldContent>
+            <FieldLabel htmlFor="coaching">Coaching &amp; suggestions</FieldLabel>
+            <FieldDescription>
+              The coach and tips during calls. This sets how every call starts; turn it off or on for one call with the Coaching switch next to Stop. Your notes are
+              written either way.
+            </FieldDescription>
+          </FieldContent>
+          <Switch id="coaching" checked={!coachingOff} onCheckedChange={(checked) => void save({ coaching: checked })} />
+        </Field>
+        <FieldSeparator />
+        {/* Off: the detailed settings keep their values and come back as they were. */}
+        <fieldset disabled={coachingOff} className={cn("flex min-w-0 flex-col gap-7", coachingOff && "opacity-50")}>
         {noKnowledge ? (
           <p className="rounded-lg border border-border bg-white/[0.02] px-4 py-3 text-[13px] text-muted-foreground">
             The coach draws on your knowledge base first: playbooks, objection handling, battlecards, pricing and process docs. Add a folder in Knowledge base so its goals,
@@ -2622,6 +2636,7 @@ function CoachingSection({ settings, save }: { settings: SettingsState; save: Sa
             <FieldDescription>Names from files with "competitor", "battlecard" or "vs" in their name are watched for too.</FieldDescription>
           </Field>
         ) : null}
+        </fieldset>
         <FieldSeparator />
         <Field orientation="horizontal">
           <FieldContent>
