@@ -44,6 +44,9 @@ function getSettings(overrides = {}) {
     autoRecordZoomMeetings: overrides.autoRecordZoomMeetings ?? false,
     microphoneLabel: overrides.microphoneLabel || process.env.MICROPHONE_LABEL || CAPTURE_PREFERENCES.microphoneLabel,
     callAudioDevice: typeof overrides.callAudioDevice === "string" ? overrides.callAudioDevice : "",
+    callAudioDeviceUid: typeof overrides.callAudioDeviceUid === "string" ? overrides.callAudioDeviceUid : "",
+    callAudioDeviceKind: overrides.callAudioDeviceKind === "input" ? "input" : "output",
+    callAudioChannels: Array.isArray(overrides.callAudioChannels) ? overrides.callAudioChannels : [],
     mappedSystemOutputLabel:
       process.env.SYSTEM_AUDIO_LABEL || CAPTURE_PREFERENCES.mappedSystemOutputLabel,
     whisperBinary: expandHome(process.env.WHISPER_CPP_BIN || "whisper-cli"),

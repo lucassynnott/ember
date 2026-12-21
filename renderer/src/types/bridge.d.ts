@@ -259,6 +259,9 @@ export interface SettingsState {
   loginItemStatus?: "not-registered" | "enabled" | "requires-approval" | "not-found"
   microphoneLabel?: string
   callAudioDevice?: string
+  callAudioDeviceUid?: string
+  callAudioDeviceKind?: "output" | "input"
+  callAudioChannels?: number[]
   mappedSystemOutputLabel?: string
   transcriptionModels: TranscriptionModel[]
 }
@@ -267,6 +270,23 @@ export interface OpenRouterModel {
   id: string
   name: string
   provider?: string
+}
+
+export interface CallAudioDevice {
+  uid: string
+  name: string
+  kind: "output" | "input"
+  manufacturer: string
+  channels: number
+  channelNames: string[]
+  defaultChannels: number[]
+}
+
+export interface CallAudioTarget {
+  name: string
+  uid?: string
+  kind?: "output" | "input"
+  channels?: number[]
 }
 
 export interface RecorderCommand {
@@ -856,8 +876,8 @@ export interface MeetingRecorderBridge {
   sendAction(meetingId: string, index: number, destination: ActionDestination): Promise<SentAction>
   onIntegrationProgress(handler: (progress: { toolkit: string; state: string; message?: string }) => void): void
   onIntegrationsChanged(handler: () => void): void
-  callAudioDevices(): Promise<{ uid: string; name: string }[]>
-  callAudioTestStart(name: string): Promise<{ sampleRate: number } | { error: string; message: string }>
+  callAudioDevices(): Promise<CallAudioDevice[]>
+  callAudioTestStart(target: string | CallAudioTarget): Promise<{ sampleRate: number } | { error: string; message: string }>
   callAudioTestStop(): Promise<void>
   onCallAudioLevel(handler: (level: number) => void): () => void
   onCallAudioPcm(handler: (pcm: ArrayBuffer) => void): () => void

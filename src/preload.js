@@ -339,7 +339,7 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
     return () => ipcRenderer.removeListener("drive:search-open", listener);
   },
   callAudioDevices: () => ipcRenderer.invoke("call-audio:devices"),
-  callAudioTestStart: (name) => ipcRenderer.invoke("call-audio:test-start", name),
+  callAudioTestStart: (target) => ipcRenderer.invoke("call-audio:test-start", target),
   callAudioTestStop: () => ipcRenderer.invoke("call-audio:test-stop"),
   onCallAudioLevel: (handler) => {
     const listener = (_event, level) => handler(level);

@@ -4,6 +4,7 @@ const { hotkeyLabel, normalizeHotkey } = require("./hotkey");
 const { normalizeDictionary } = require("./dictionary");
 const { PRESETS: STYLE_PRESETS, normalizeStyleRules } = require("./dictation-style");
 const { normalizeSnippets } = require("./snippets");
+const { normalizeChannels } = require("./call-audio");
 
 const COACH_FRAMEWORKS = ["auto", "discovery", "bant", "meddic", "spin", "custom", "none"];
 const COACH_MODES = ["sales", "assistant", "success", "interviewer", "pitch", "general"];
@@ -151,6 +152,9 @@ class SettingsStore {
       learnZoomVoices: this.data.learnZoomVoices ?? true,
       microphoneLabel: this.data.microphoneLabel || this.defaults.microphoneLabel || "",
       callAudioDevice: typeof this.data.callAudioDevice === "string" ? this.data.callAudioDevice : "",
+      callAudioDeviceUid: typeof this.data.callAudioDeviceUid === "string" ? this.data.callAudioDeviceUid : "",
+      callAudioDeviceKind: this.data.callAudioDeviceKind === "input" ? "input" : "output",
+      callAudioChannels: normalizeChannels(this.data.callAudioChannels),
       dictationCleanup: ["off", "light", "ai"].includes(this.data.dictationCleanup) ? this.data.dictationCleanup : "light",
       notionDataSourceId: this.data.notionDataSourceId || this.defaults.notionDataSourceId || "",
       openRouterKey: this.decryptKey(),
@@ -243,6 +247,9 @@ class SettingsStore {
       coachCompetitors: runtime.coachCompetitors,
       practiceVoice: runtime.practiceVoice,
       callAudioDevice: runtime.callAudioDevice,
+      callAudioDeviceUid: runtime.callAudioDeviceUid,
+      callAudioDeviceKind: runtime.callAudioDeviceKind,
+      callAudioChannels: runtime.callAudioChannels,
       learnZoomVoices: runtime.learnZoomVoices,
       notionDataSourceId: runtime.notionDataSourceId,
       openRouterModel: runtime.openRouterModel,
@@ -311,7 +318,23 @@ class SettingsStore {
     if (typeof update.microphoneLabel === "string" && update.microphoneLabel.trim()) {
       this.data.microphoneLabel = update.microphoneLabel.trim().slice(0, 200);
     }
-    if (typeof update.callAudioDevice === "string") this.data.callAudioDevice = update.callAudioDevice.trim().slice(0, 200);
+    if (typeof update.callAudioDevice === "string") {
+      this.data.callAudioDevice = update.callAudioDevice.trim().slice(0, 200);
+      if (!this.data.callAudioDevice) {
+        if (update.callAudioDeviceUid === undefined) this.data.callAudioDeviceUid = "";
+        if (update.callAudioDeviceKind === undefined) this.data.callAudioDeviceKind = "output";
+        if (update.callAudioChannels === undefined) this.data.callAudioChannels = [];
+      }
+    }
+    if (typeof update.callAudioDeviceUid === "string") {
+      this.data.callAudioDeviceUid = update.callAudioDeviceUid.trim().slice(0, 300);
+    }
+    if (update.callAudioDeviceKind === "output" || update.callAudioDeviceKind === "input") {
+      this.data.callAudioDeviceKind = update.callAudioDeviceKind;
+    }
+    if (Array.isArray(update.callAudioChannels)) {
+      this.data.callAudioChannels = normalizeChannels(update.callAudioChannels);
+    }
     if (typeof update.calendarEnabled === "boolean") this.data.calendarEnabled = update.calendarEnabled;
     if (typeof update.prepEnabled === "boolean") this.data.prepEnabled = update.prepEnabled;
     if (typeof update.weeklyDigest === "boolean") this.data.weeklyDigest = update.weeklyDigest;

@@ -12,7 +12,43 @@ function audiotapPath() {
     : path.join(app.getAppPath(), "native", "audiotap", "meeting-notes-audiotap");
 }
 
-function listOutputDevices({ binaryPath } = {}) {
+function normalizeChannels(channels) {
+  if (!Array.isArray(channels)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of channels) {
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1 || n > 64 || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out;
+}
+
+function normalizeTarget(target) {
+  if (typeof target === "string") {
+    return { name: target, uid: "", kind: "output", channels: [] };
+  }
+  const obj = target && typeof target === "object" ? target : {};
+  return {
+    name: typeof obj.name === "string" ? obj.name : "",
+    uid: typeof obj.uid === "string" ? obj.uid : "",
+    kind: obj.kind === "input" ? "input" : "output",
+    channels: normalizeChannels(obj.channels),
+  };
+}
+
+function formatCallAudioLabel(target) {
+  const { name, channels } = normalizeTarget(target);
+  if (!name) return "";
+  if (!channels.length) return name;
+  if (channels.length === 1) return `${name} (ch ${channels[0]})`;
+  const contiguous = channels.every((ch, i) => i === 0 || ch === channels[i - 1] + 1);
+  if (contiguous) return `${name} (ch ${channels[0]}–${channels[channels.length - 1]})`;
+  return `${name} (ch ${channels.join(",")})`;
+}
+
+function listAudioDevices({ binaryPath } = {}) {
   return new Promise((resolve) => {
     try {
       const bin = binaryPath || audiotapPath();
@@ -24,7 +60,15 @@ function listOutputDevices({ binaryPath } = {}) {
           resolve(
             parsed
               .filter((d) => d && typeof d.uid === "string" && typeof d.name === "string")
-              .map((d) => ({ uid: d.uid, name: d.name })),
+              .map((d) => ({
+                uid: d.uid,
+                name: d.name,
+                kind: d.kind === "input" ? "input" : "output",
+                manufacturer: typeof d.manufacturer === "string" ? d.manufacturer : "",
+                channels: Number.isInteger(d.channels) && d.channels > 0 ? d.channels : 2,
+                channelNames: Array.isArray(d.channelNames) ? d.channelNames.map((s) => String(s || "")) : [],
+                defaultChannels: normalizeChannels(d.defaultChannels),
+              })),
           );
         } catch {
           resolve([]);
@@ -36,13 +80,28 @@ function listOutputDevices({ binaryPath } = {}) {
   });
 }
 
+async function listOutputDevices({ binaryPath } = {}) {
+  const devices = await listAudioDevices({ binaryPath });
+  return devices.filter((d) => d.kind === "output").map((d) => ({ uid: d.uid, name: d.name }));
+}
+
 function tapError(code, message) {
   const err = new Error(message || code);
   err.code = code;
   return err;
 }
 
-// Runs the audiotap helper for one output device and emits its mono float32 PCM.
+function buildTapArgs(target) {
+  const { name, uid, kind, channels } = normalizeTarget(target);
+  const args = ["tap", "--kind", kind];
+  if (uid) args.push("--device-uid", uid);
+  if (name) args.push("--device-name", name);
+  if (channels.length) args.push("--channels", channels.join(","));
+  return args;
+}
+
+// Runs the audiotap helper for one output or input device (and optional channel subset) and emits
+// mono float32 PCM.
 class CallAudioTap extends EventEmitter {
   constructor({ binaryPath, readyTimeoutMs = READY_TIMEOUT_MS, killAfterMs = KILL_AFTER_MS } = {}) {
     super();
@@ -54,7 +113,7 @@ class CallAudioTap extends EventEmitter {
     this.exited = null;
   }
 
-  start(name) {
+  start(target) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let ready = false;
@@ -72,7 +131,7 @@ class CallAudioTap extends EventEmitter {
 
       let child;
       try {
-        child = spawn(this.binaryPath || audiotapPath(), ["tap", "--device-name", name], {
+        child = spawn(this.binaryPath || audiotapPath(), buildTapArgs(target), {
           stdio: ["pipe", "pipe", "pipe"],
         });
       } catch (err) {
@@ -83,7 +142,7 @@ class CallAudioTap extends EventEmitter {
 
       readyTimer = setTimeout(() => {
         this.stop();
-        settle(reject, tapError("permission", "The audio tap didn't start in time. Check the audio recording permission."));
+        settle(reject, tapError("permission", "The audio capture didn't start in time. Check the audio recording permission."));
       }, this.readyTimeoutMs);
 
       const endTap = (code) => {
@@ -193,12 +252,15 @@ class CallAudioTap extends EventEmitter {
   }
 }
 
-// Keeps one tap alive for a call: notices silence or exit, retries, and throttles notifications.
+// Keeps one capture alive for a call: notices silence or exit, retries, and throttles notifications.
 // A start only counts once PCM arrives after ready (within firstDataMs), since a helper can say
 // ready and then deliver nothing.
 class CallAudioSupervisor extends EventEmitter {
   constructor({
     name,
+    uid = "",
+    kind = "output",
+    channels = [],
     binaryPath,
     readyTimeoutMs,
     createTap = () => new CallAudioTap({ binaryPath, readyTimeoutMs }),
@@ -211,7 +273,21 @@ class CallAudioSupervisor extends EventEmitter {
     clearTimer = clearTimeout,
   }) {
     super();
-    Object.assign(this, { name, createTap, firstDataMs, retryMs, silenceMs, notifyEveryMs, now, setTimer, clearTimer });
+    const target = normalizeTarget({ name, uid, kind, channels });
+    Object.assign(this, {
+      name: target.name,
+      uid: target.uid,
+      kind: target.kind,
+      channels: target.channels,
+      createTap,
+      firstDataMs,
+      retryMs,
+      silenceMs,
+      notifyEveryMs,
+      now,
+      setTimer,
+      clearTimer,
+    });
     this.tap = null;
     this.stopped = false;
     this.lastData = 0;
@@ -220,6 +296,10 @@ class CallAudioSupervisor extends EventEmitter {
     this.watchdog = null;
     this.retryTimer = null;
     this.pendingFinish = null;
+  }
+
+  target() {
+    return { name: this.name, uid: this.uid, kind: this.kind, channels: this.channels };
   }
 
   async start() {
@@ -271,14 +351,17 @@ class CallAudioSupervisor extends EventEmitter {
       tap.on("exit", onExit);
       let starting;
       try {
-        starting = Promise.resolve(tap.start(this.name));
+        starting = Promise.resolve(tap.start(this.target()));
       } catch (err) {
         starting = Promise.reject(err);
       }
       starting.then((started) => {
         format = started;
         if (this.stopped || first) return finish();
-        timer = this.setTimer(() => finish(tapError("failed", `No audio arrived from ${this.name}`)), this.firstDataMs);
+        timer = this.setTimer(
+          () => finish(tapError("failed", `No audio arrived from ${formatCallAudioLabel(this.target()) || this.name}`)),
+          this.firstDataMs,
+        );
       }, finish);
     });
   }
@@ -369,4 +452,14 @@ class CallAudioSupervisor extends EventEmitter {
   }
 }
 
-module.exports = { audiotapPath, listOutputDevices, CallAudioTap, CallAudioSupervisor };
+module.exports = {
+  audiotapPath,
+  buildTapArgs,
+  formatCallAudioLabel,
+  listAudioDevices,
+  listOutputDevices,
+  normalizeChannels,
+  normalizeTarget,
+  CallAudioTap,
+  CallAudioSupervisor,
+};

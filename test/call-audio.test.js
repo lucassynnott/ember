@@ -4,7 +4,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { EventEmitter } = require("node:events");
-const { listOutputDevices, CallAudioTap, CallAudioSupervisor } = require("../src/call-audio");
+const {
+  buildTapArgs,
+  formatCallAudioLabel,
+  listAudioDevices,
+  listOutputDevices,
+  CallAudioTap,
+  CallAudioSupervisor,
+} = require("../src/call-audio");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "call-audio-"));
 const fake = path.join(dir, "fake-audiotap");
@@ -13,7 +20,20 @@ fs.writeFileSync(
   `#!/usr/bin/env node
 const mode = process.env.FAKE_MODE || "ok";
 const cmd = process.argv[2];
-if (cmd === "list") { process.stdout.write(JSON.stringify([{uid:"u1",name:"Chat"},{uid:"u2",name:"Music"}])+"\\n"); process.exit(0); }
+if (cmd === "list") {
+  const payload = process.env.FAKE_LIST || JSON.stringify([
+    { uid: "u1", name: "Chat", kind: "output", manufacturer: "Apple Inc.", channels: 10, channelNames: ["System L", "System R", "Game L", "Game R", "Chat L", "Chat R"], defaultChannels: [5, 6] },
+    { uid: "u2", name: "Music", kind: "output", manufacturer: "Apple Inc.", channels: 2, channelNames: [], defaultChannels: [1, 2] },
+    { uid: "u3", name: "GoXLR", kind: "input", manufacturer: "Rogue Amoeba Software, Inc.", channels: 6, channelNames: [], defaultChannels: [1, 2] },
+  ]);
+  process.stdout.write(payload + "\\n");
+  process.exit(0);
+}
+if (mode === "echo-args") {
+  process.stderr.write(JSON.stringify({ ready: true, sampleRate: 48000 }) + "\\n");
+  process.stdout.write(Buffer.from(JSON.stringify(process.argv.slice(2))));
+  process.exit(0);
+}
 if (mode === "not-found") { process.stderr.write(JSON.stringify({error:"not-found",message:"nope"})+"\\n"); process.exit(2); }
 if (mode === "hang") { setInterval(()=>{},1000); process.stdin.resume(); return; }
 if (mode === "noisy") process.stderr.write(JSON.stringify({debug:{tapChannels:1}})+"\\n");
@@ -50,6 +70,63 @@ test("listOutputDevices parses the helper's JSON", async () => {
 
 test("listOutputDevices resolves [] when the binary is missing", async () => {
   assert.deepEqual(await listOutputDevices({ binaryPath: path.join(dir, "missing") }), []);
+});
+
+test("listAudioDevices returns both input and output devices with channel metadata", async () => {
+  const list = await listAudioDevices({ binaryPath: fake });
+  assert.equal(list.length, 3);
+  assert.deepEqual(list[0], {
+    uid: "u1",
+    name: "Chat",
+    kind: "output",
+    manufacturer: "Apple Inc.",
+    channels: 10,
+    channelNames: ["System L", "System R", "Game L", "Game R", "Chat L", "Chat R"],
+    defaultChannels: [5, 6],
+  });
+  assert.deepEqual(list[2], {
+    uid: "u3",
+    name: "GoXLR",
+    kind: "input",
+    manufacturer: "Rogue Amoeba Software, Inc.",
+    channels: 6,
+    channelNames: [],
+    defaultChannels: [1, 2],
+  });
+});
+
+test("buildTapArgs and formatCallAudioLabel handle input/output targets and channel pairs", () => {
+  assert.deepEqual(buildTapArgs("Chat"), ["tap", "--kind", "output", "--device-name", "Chat"]);
+  assert.deepEqual(
+    buildTapArgs({ name: "GoXLR", uid: "com.rogueamoeba.Loopback::abc", kind: "input", channels: [5, 6] }),
+    ["tap", "--kind", "input", "--device-uid", "com.rogueamoeba.Loopback::abc", "--device-name", "GoXLR", "--channels", "5,6"],
+  );
+  assert.equal(formatCallAudioLabel({ name: "GoXLR", channels: [5, 6] }), "GoXLR (ch 5–6)");
+  assert.equal(formatCallAudioLabel({ name: "GoXLR", channels: [23] }), "GoXLR (ch 23)");
+  assert.equal(formatCallAudioLabel({ name: "Chat", channels: [] }), "Chat");
+});
+
+test("supervisor forwards uid, kind, and channels to tap.start", async () => {
+  const received = [];
+  const sup = new CallAudioSupervisor({
+    name: "GoXLR",
+    uid: "loopback-uid",
+    kind: "input",
+    channels: [5, 6],
+    createTap: () => {
+      const tap = new EventEmitter();
+      tap.start = async (target) => {
+        received.push(target);
+        queueMicrotask(() => tap.emit("data", new Float32Array(1)));
+        return { sampleRate: 48000 };
+      };
+      tap.stop = async () => {};
+      return tap;
+    },
+  });
+  await sup.start();
+  sup.stop();
+  assert.deepEqual(received, [{ name: "GoXLR", uid: "loopback-uid", kind: "input", channels: [5, 6] }]);
 });
 
 test("start resolves the sample rate from a ready line split across chunks", async () => {

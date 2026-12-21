@@ -50,5 +50,24 @@ test("the call audio device defaults to Whole Mac, round-trips, and resets with 
   await store.save({ callAudioDevice: "" });
   assert.equal(getSettings(store.runtime()).callAudioDevice, "");
   assert.equal(store.publicState().callAudioDevice, "");
+
+  // Input/output kind, UID, and channel pairs round-trip and reset when returning to Whole Mac.
+  await store.save({
+    callAudioDevice: "GoXLR",
+    callAudioDeviceUid: "com.rogueamoeba.Loopback::051D",
+    callAudioDeviceKind: "input",
+    callAudioChannels: [5, 6, 5, 0, 99],
+  });
+  assert.equal(getSettings(store.runtime()).callAudioDevice, "GoXLR");
+  assert.equal(getSettings(store.runtime()).callAudioDeviceUid, "com.rogueamoeba.Loopback::051D");
+  assert.equal(getSettings(store.runtime()).callAudioDeviceKind, "input");
+  assert.deepEqual(getSettings(store.runtime()).callAudioChannels, [5, 6]);
+  assert.equal(store.publicState().callAudioDeviceKind, "input");
+  assert.deepEqual(store.publicState().callAudioChannels, [5, 6]);
+
+  await store.save({ callAudioDevice: "" });
+  assert.equal(getSettings(store.runtime()).callAudioDeviceUid, "");
+  assert.equal(getSettings(store.runtime()).callAudioDeviceKind, "output");
+  assert.deepEqual(getSettings(store.runtime()).callAudioChannels, []);
   await fs.rm(dir, { recursive: true, force: true });
 });

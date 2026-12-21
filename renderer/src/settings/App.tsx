@@ -75,13 +75,15 @@ import {
   SidebarMenuItem,
   SidebarProvider,
 } from "@/components/ui/sidebar"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { cn } from "@/lib/utils"
 import type {
+  CallAudioDevice,
+  CallAudioTarget,
   CatalogModel,
   DictionarySuggestion,
   DictationStatus,
@@ -107,6 +109,15 @@ import type {
 } from "@/types/bridge"
 
 import { useBridgeEvents } from "./events"
+import {
+  buildCallAudioTestTarget,
+  channelOptionValue,
+  channelPairOptions,
+  deviceOptionValue,
+  effectiveChannels,
+  formatCallAudioOption,
+  matchSavedCallAudioDevice,
+} from "./call-audio"
 import { CloudflareSetup, useShareState } from "@/main-window/share"
 import { DriveSection } from "@/drive/DriveSettings"
 
@@ -1171,14 +1182,21 @@ function MicrophoneField({ settings, save }: { settings: SettingsState; save: Sa
   )
 }
 
-function normalizeOutputName(name: string) {
-  return name.trim().replace(/\s+\([^)]*\)$/, "").toLocaleLowerCase()
-}
-
-function CallAudioMeter({ name }: { name: string }) {
+function CallAudioMeter({ target }: { target: CallAudioTarget }) {
   const [level, setLevel] = useState(0)
   const [problem, setProblem] = useState<"" | "not-found" | "permission" | "silent" | "failed">("")
   const [attempt, setAttempt] = useState(0)
+  const targetKey = `${target.kind || "output"}|${target.uid || ""}|${target.name}|${(target.channels || []).join(",")}`
+  const displayName =
+    target.channels && target.channels.length > 0
+      ? target.channels.length === 1
+        ? `${target.name} (ch ${target.channels[0]})`
+        : `${target.name} (ch ${target.channels[0]}–${target.channels[target.channels.length - 1]})`
+      : target.name
+  const permissionPane =
+    target.kind === "input"
+      ? "System Settings → Privacy & Security → Microphone"
+      : "System Settings → Privacy & Security → Screen & System Audio Recording"
 
   useEffect(() => {
     let cancelled = false
@@ -1196,7 +1214,7 @@ function CallAudioMeter({ name }: { name: string }) {
       if (!heard) setProblem((current) => current || "silent")
     }, 5000)
     void window.meetingRecorder
-      .callAudioTestStart(name)
+      .callAudioTestStart(target)
       .then((result) => {
         if (cancelled || !("error" in result)) return
         setProblem(result.error === "not-found" || result.error === "permission" ? result.error : "failed")
@@ -1210,7 +1228,8 @@ function CallAudioMeter({ name }: { name: string }) {
       window.clearTimeout(timer)
       void window.meetingRecorder.callAudioTestStop()
     }
-  }, [name, attempt])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey, attempt])
 
   const tryAgain = problem ? (
     <Button size="sm" variant="secondary" className="self-start" onClick={() => setAttempt((n) => n + 1)}>
@@ -1220,7 +1239,7 @@ function CallAudioMeter({ name }: { name: string }) {
   if (problem === "not-found")
     return (
       <div className="flex flex-col gap-2">
-        <FieldError>{name} isn't connected.</FieldError>
+        <FieldError>{displayName} isn't connected.</FieldError>
         {tryAgain}
       </div>
     )
@@ -1229,14 +1248,14 @@ function CallAudioMeter({ name }: { name: string }) {
       <Progress value={Math.round(level * 100)} className="h-1.5 [&>[data-slot=progress-indicator]]:bg-live" aria-label="Call audio level" />
       {problem === "silent" ? (
         <span className="text-[12px] text-muted-foreground">
-          Nothing heard from {name} yet. Play something to it, or check Ember is allowed in System Settings → Privacy & Security → Screen & System Audio Recording.
+          Nothing heard from {displayName} yet. Play something to it, or check Ember is allowed in {permissionPane}.
         </span>
       ) : problem === "permission" ? (
         <FieldError>
-          Ember isn't allowed to listen to {name}. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.
+          Ember isn't allowed to listen to {displayName}. Allow it in {permissionPane}, then try again.
         </FieldError>
       ) : problem === "failed" ? (
-        <FieldError>Couldn't listen to {name}.</FieldError>
+        <FieldError>Couldn't listen to {displayName}.</FieldError>
       ) : null}
       {tryAgain}
     </div>
@@ -1244,7 +1263,7 @@ function CallAudioMeter({ name }: { name: string }) {
 }
 
 function CallAudioField({ settings, save }: { settings: SettingsState; save: Save }) {
-  const [devices, setDevices] = useState<{ uid: string; name: string }[] | null>(null)
+  const [devices, setDevices] = useState<CallAudioDevice[] | null>(null)
   useEffect(() => {
     let cancelled = false
     void window.meetingRecorder
@@ -1259,32 +1278,112 @@ function CallAudioField({ settings, save }: { settings: SettingsState; save: Sav
       cancelled = true
     }
   }, [])
-  const saved = (settings.callAudioDevice || "").trim()
-  const listed = devices?.find((device) => normalizeOutputName(device.name) === normalizeOutputName(saved)) || null
-  const value = saved ? listed?.name || saved : "whole-mac"
-  const connected = !saved || !!listed
+
+  const savedName = (settings.callAudioDevice || "").trim()
+  const savedUid = (settings.callAudioDeviceUid || "").trim()
+  const hasSaved = Boolean(savedName || savedUid)
+  const listed = devices ? matchSavedCallAudioDevice(devices, settings) : null
+  const disconnectedValue = "disconnected::saved"
+  const value = !hasSaved ? "whole-mac" : listed ? deviceOptionValue(listed) : disconnectedValue
+  const outputs = (devices || []).filter((device) => device.kind === "output")
+  const inputs = (devices || []).filter((device) => device.kind === "input")
+
+  const pairOptions = listed && listed.channels > 2 ? channelPairOptions(listed) : []
+  const activeChannels = listed && listed.channels > 2 ? effectiveChannels(listed, settings.callAudioChannels) : []
+  const selectedChannelValue = listed && listed.channels > 2 ? channelOptionValue(listed, activeChannels) : ""
+  const testTarget = hasSaved && devices ? buildCallAudioTestTarget(listed, settings) : null
+
+  const handleDeviceChange = (next: string) => {
+    if (next === "whole-mac") {
+      void save({
+        callAudioDevice: "",
+        callAudioDeviceUid: "",
+        callAudioDeviceKind: "output",
+        callAudioChannels: [],
+      })
+      return
+    }
+    const picked = (devices || []).find((device) => deviceOptionValue(device) === next)
+    if (!picked) return
+    const channels = picked.channels > 2 ? effectiveChannels(picked, []) : []
+    void save({
+      callAudioDevice: picked.name,
+      callAudioDeviceUid: picked.uid,
+      callAudioDeviceKind: picked.kind,
+      callAudioChannels: channels,
+    })
+  }
+
+  const handleChannelsChange = (next: string) => {
+    const option = pairOptions.find((item) => item.value === next)
+    if (!option) return
+    void save({ callAudioChannels: option.channels })
+  }
 
   return (
     <Field>
       <FieldLabel htmlFor="call-audio">Call audio</FieldLabel>
-      <Select value={value} onValueChange={(next) => void save({ callAudioDevice: next === "whole-mac" ? "" : next })}>
+      <Select value={value} onValueChange={handleDeviceChange}>
         <SelectTrigger id="call-audio" className="w-full max-w-[420px]">
-          <SelectValue placeholder="Loading outputs…" />
+          <SelectValue placeholder="Loading audio devices…" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="whole-mac">Whole Mac</SelectItem>
-          {(devices || []).map((device) => (
-            <SelectItem key={device.uid} value={device.name}>
-              {device.name}
-            </SelectItem>
-          ))}
-          {devices && !connected ? <SelectItem value={saved}>{saved} (not connected)</SelectItem> : null}
+          {outputs.length > 0 ? (
+            <>
+              <SelectSeparator />
+              <SelectGroup>
+                <SelectLabel>Outputs</SelectLabel>
+                {outputs.map((device) => (
+                  <SelectItem key={deviceOptionValue(device)} value={deviceOptionValue(device)}>
+                    {formatCallAudioOption(device, devices || [])}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </>
+          ) : null}
+          {inputs.length > 0 ? (
+            <>
+              <SelectSeparator />
+              <SelectGroup>
+                <SelectLabel>Inputs</SelectLabel>
+                {inputs.map((device) => (
+                  <SelectItem key={deviceOptionValue(device)} value={deviceOptionValue(device)}>
+                    {formatCallAudioOption(device, devices || [])}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </>
+          ) : null}
+          {devices && hasSaved && !listed ? (
+            <>
+              <SelectSeparator />
+              <SelectItem value={disconnectedValue}>{savedName || savedUid} (not connected)</SelectItem>
+            </>
+          ) : null}
         </SelectContent>
       </Select>
+      {pairOptions.length > 0 ? (
+        <div className="flex items-center gap-3">
+          <span className="text-[12px] text-muted-foreground">Channels</span>
+          <Select value={selectedChannelValue} onValueChange={handleChannelsChange}>
+            <SelectTrigger aria-label="Call audio channels" size="sm" className="w-full max-w-[350px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {pairOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
       <FieldDescription>
-        What Ember records for everyone else on a call. Choose the output your call app plays to (for example a GoXLR's Chat) to leave out music and other sounds.
+        What Ember records for everyone else on a call. Choose an output device or an input (such as Loopback or a multi-channel mixer), and pick a channel pair if it has more than two.
       </FieldDescription>
-      {saved && devices ? <CallAudioMeter name={value} /> : null}
+      {testTarget ? <CallAudioMeter target={testTarget} /> : null}
     </Field>
   )
 }

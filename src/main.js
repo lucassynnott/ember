@@ -96,7 +96,7 @@ const { detectTranscriptionModels } = require("./transcription-models");
 const { segmentSpeaker, ZoomAccessibilityObserver } = require("./zoom-accessibility");
 const { ZoomAutoRecordingController } = require("./zoom-auto-recording");
 const { CallTracker } = require("./call-detection");
-const { CallAudioSupervisor, CallAudioTap, audiotapPath, listOutputDevices } = require("./call-audio");
+const { CallAudioSupervisor, CallAudioTap, audiotapPath, formatCallAudioLabel, listAudioDevices, normalizeTarget } = require("./call-audio");
 const { TrayIcon } = require("./tray-icon");
 const { Updater } = require("./updater");
 
@@ -1149,9 +1149,9 @@ function pcmBuffer(chunk) {
   return chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
 }
 
-ipcMain.handle("call-audio:devices", () => listOutputDevices({ binaryPath: audiotapPath() }).catch(() => []));
+ipcMain.handle("call-audio:devices", () => listAudioDevices({ binaryPath: audiotapPath() }).catch(() => []));
 
-ipcMain.handle("call-audio:test-start", async (event, name) => {
+ipcMain.handle("call-audio:test-start", async (event, target) => {
   stopCallAudioTest();
   const sender = event.sender;
   const tap = new CallAudioTap({ binaryPath: audiotapPath() });
@@ -1173,7 +1173,7 @@ ipcMain.handle("call-audio:test-start", async (event, name) => {
     if (callAudioTest === test && !sender.isDestroyed()) sender.send("call-audio:level", level);
   });
   try {
-    const started = await tap.start(String(name || ""));
+    const started = await tap.start(normalizeTarget(target));
     // Another test (or a recording) may have replaced this one while the helper was starting.
     if (callAudioTest !== test) {
       tap.stop();
@@ -1256,14 +1256,21 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       void showPrep(event);
     });
 
-    // Call audio from one chosen output device instead of the whole Mac; a failed start falls back to the Mac.
+    // Call audio from one chosen output or input device (and optional channel pair) instead of the whole Mac;
+    // a failed start falls back to the Mac.
     stopCallAudioTest();
     let callAudio = null;
     let callAudioFallback = "";
-    const callAudioName = settings.callAudioDevice;
-    if (callAudioName) {
+    const callAudioTarget = normalizeTarget({
+      name: settings.callAudioDevice,
+      uid: settings.callAudioDeviceUid,
+      kind: settings.callAudioDeviceKind,
+      channels: settings.callAudioChannels,
+    });
+    if (callAudioTarget.name || callAudioTarget.uid) {
+      const callAudioLabel = formatCallAudioLabel(callAudioTarget) || callAudioTarget.name || callAudioTarget.uid;
       // A shorter ready wait than the Settings test: the call is waiting on it.
-      const supervisor = new CallAudioSupervisor({ name: callAudioName, binaryPath: audiotapPath(), readyTimeoutMs: 5000 });
+      const supervisor = new CallAudioSupervisor({ ...callAudioTarget, binaryPath: audiotapPath(), readyTimeoutMs: 5000 });
       supervisor.on("data", (chunk) => {
         if (currentRecording === recording) recorderWindow?.webContents.send("call-audio:pcm", pcmBuffer(chunk));
       });
@@ -1271,24 +1278,28 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
         if (currentRecording === recording) recorderWindow?.webContents.send("call-audio:format", format);
       });
       supervisor.on("lost", () => {
-        if (currentRecording === recording) notify("Ember", `Lost ${callAudioName}; the other side isn't being recorded. Ember will pick it up again when it's back.`);
+        if (currentRecording === recording) notify("Ember", `Lost ${callAudioLabel}; the other side isn't being recorded. Ember will pick it up again when it's back.`);
       });
       supervisor.on("back", () => {
-        if (currentRecording === recording) notify("Ember", `${callAudioName} is back.`);
+        if (currentRecording === recording) notify("Ember", `${callAudioLabel} is back.`);
       });
-      setStatus("starting", `Connecting to ${callAudioName}…`);
+      setStatus("starting", `Connecting to ${callAudioLabel}…`);
       try {
         const started = await supervisor.start();
         recording.callAudio = supervisor;
-        callAudio = { device: callAudioName, sampleRate: started.sampleRate };
+        callAudio = { device: callAudioLabel, sampleRate: started.sampleRate };
       } catch (error) {
         supervisor.stop();
+        const permissionPane =
+          callAudioTarget.kind === "input"
+            ? "System Settings → Privacy & Security → Microphone"
+            : "System Settings → Privacy & Security → Screen & System Audio Recording";
         callAudioFallback =
           error?.code === "not-found"
-            ? `${callAudioName} isn't connected, so Ember is recording the whole Mac for this call.`
+            ? `${callAudioLabel} isn't connected, so Ember is recording the whole Mac for this call.`
             : error?.code === "permission"
-              ? `Ember isn't allowed to record ${callAudioName}, so it's recording the whole Mac for this call. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording.`
-              : `Ember couldn't listen to ${callAudioName}, so it's recording the whole Mac for this call.`;
+              ? `Ember isn't allowed to record ${callAudioLabel}, so it's recording the whole Mac for this call. Allow it in ${permissionPane}.`
+              : `Ember couldn't listen to ${callAudioLabel}, so it's recording the whole Mac for this call.`;
       }
     }
 
